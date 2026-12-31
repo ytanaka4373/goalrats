@@ -1,6 +1,6 @@
-# Wishbook
+# GoalRats
 
-Wishbook is a shared notebook for friends to write goals, cheer each other on, and unfold the year’s goals together in a guided year-end walkthrough.
+GoalRats lets friends set goals, share check-ins, and review the year together in a guided walkthrough.
 
 ## Run locally
 

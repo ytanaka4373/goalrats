@@ -221,12 +221,12 @@ export function createApp(file = process.env.WISHBOOK_DATA_FILE || fileURLToPath
   app.use((error, _req, res, _next) => {
     if (error.status >= 400 && error.status < 500) return reject(res, 'Invalid request.', error.status);
     console.error(error);
-    reject(res, 'Wishbook could not save your changes.', 500);
+    reject(res, 'GoalRats could not save your changes.', 500);
   });
   return app;
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const port = Number(process.env.PORT || 3000);
-  createApp().listen(port, '0.0.0.0', () => console.log(`Wishbook listening on port ${port}`));
+  createApp().listen(port, '0.0.0.0', () => console.log(`GoalRats listening on port ${port}`));
 }
