@@ -1,9 +1,10 @@
 import express from 'express';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { seed } from './seed.mjs';
+import { seed, seedCheckins } from './seed.mjs';
+import { mountCheckins, removeCheckinPhoto } from './checkins.mjs';
 
 const categories = ['Travel', 'Health', 'Career', 'Creative', 'Relationships', 'Money', 'Fun'];
 const statuses = ['not_started', 'in_progress', 'achieved', 'rolled_over'];
@@ -15,21 +16,33 @@ const validYear = (year) => Number.isInteger(year) && year >= 1900 && year < 999
 
 export function createApp(file = process.env.WISHBOOK_DATA_FILE || fileURLToPath(new URL('../data/wishbook.json', import.meta.url))) {
   const app = express();
+  const uploads = join(dirname(file), 'uploads');
   const save = (state) => {
     mkdirSync(dirname(file), { recursive: true });
     writeFileSync(`${file}.tmp`, JSON.stringify(state, null, 2));
     renameSync(`${file}.tmp`, file);
   };
   let state = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : seed();
-  if (!existsSync(file)) save(state);
+  if (!Array.isArray(state.checkins)) {
+    state.checkins = seedCheckins(state);
+    save(state);
+  } else if (!existsSync(file)) save(state);
   const commit = (next, res) => {
     save(next);
+    if (state.checkins !== next.checkins) {
+      const kept = new Set(next.checkins.filter((item) => item.photoUrl).map((item) => item.photoUrl));
+      for (const item of state.checkins) {
+        if (item.photoUrl && !kept.has(item.photoUrl)) removeCheckinPhoto(uploads, item.photoUrl);
+      }
+    }
     state = next;
     res.json(state);
   };
   const reject = (res, message, status = 400) => res.status(status).json({ error: message });
+  app.post('/api/checkins', express.json({ limit: '7mb' }));
   app.use(express.json({ limit: '128kb' }));
   app.get('/api/state', (_req, res) => res.json(state));
+  mountCheckins(app, { uploads, getState: () => state, commit, reject, clean, clock, emptyReactions });
 
   app.post('/api/groups', (req, res) => {
     const { memberId, name, description, emoji } = req.body ?? {};
@@ -53,7 +66,8 @@ export function createApp(file = process.env.WISHBOOK_DATA_FILE || fileURLToPath
   app.delete('/api/groups/:id', (req, res) => {
     const groups = state.groups.filter(({ id }) => id !== req.params.id);
     if (groups.length === state.groups.length) return reject(res, 'Group not found.', 404);
-    commit({ ...state, groups, goals: state.goals.filter((goal) => goal.groupId !== req.params.id) }, res);
+    commit({ ...state, groups, goals: state.goals.filter((goal) => goal.groupId !== req.params.id),
+      checkins: state.checkins.filter((item) => item.groupId !== req.params.id) }, res);
   });
 
   app.post('/api/groups/:id/members', (req, res) => {
@@ -78,7 +92,9 @@ export function createApp(file = process.env.WISHBOOK_DATA_FILE || fileURLToPath
     if (!group?.memberIds.includes(memberId)) return reject(res, 'Group member not found.', 404);
     if (group.memberIds.length === 1) return reject(res, 'A group needs at least one member. Delete the group instead.');
     commit({ ...state, groups: state.groups.map((item) => item === group ? { ...group, memberIds: group.memberIds.filter((id) => id !== memberId) } : item),
-      goals: state.goals.filter((goal) => goal.groupId !== group.id || goal.authorId !== memberId) }, res);
+      goals: state.goals.filter((goal) => goal.groupId !== group.id || goal.authorId !== memberId),
+      checkins: state.checkins.filter((item) => item.groupId !== group.id || item.authorId !== memberId)
+        .map((item) => item.groupId === group.id ? { ...item, comments: item.comments.filter((comment) => comment.authorId !== memberId) } : item) }, res);
   });
 
   app.post('/api/goals', (req, res) => {

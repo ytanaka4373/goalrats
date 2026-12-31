@@ -195,7 +195,7 @@ export function Walkthrough({ group, members, goals, allGoals, year, mutate, onC
                 <button className="button review-status not_started" aria-pressed={goal.status === 'not_started'} disabled={saving} onClick={() => setStatus('not_started')}><Circle size={16} /> Not started</button>
               </div>
               <p className="field-hint" aria-live="polite">Current status: {statuses[goal.status]}</p>
-              <div className="walk-cheers"><Reactions goal={goal} disabled={saving} onReaction={(emoji) => void cheer(emoji)} /></div>
+              <div className="walk-cheers"><Reactions item={goal} disabled={saving} onReaction={(emoji) => void cheer(emoji)} /></div>
               <div className="memory-field"><label>Year-end memory or story <span className="optional">(optional)</span><textarea id="year-end-memory" name="yearEndNote" rows={3} maxLength={2000} value={memory} readOnly={leaving} onChange={(e) => { setMemory(e.target.value); setError(''); }} placeholder="What will you remember about this one?" /></label>
                 <p className="field-hint" aria-live="polite">{memory.trim() !== (goal.yearEndNote ?? '') ? (saving ? 'Saving memory…' : 'Autosaves as you write') : goal.yearEndNote ? 'Memory saved' : 'Autosaves as you write'}</p>
               </div>

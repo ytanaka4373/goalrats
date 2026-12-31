@@ -16,7 +16,12 @@ export type Goal = {
   category: Category; status: Status; reactions: Record<Cheer, number>;
   yearEndNote?: string; rolloverId?: string; createdAt: string; updatedAt: string;
 };
-export type State = { members: Member[]; groups: Group[]; goals: Goal[] };
+export type CheckinComment = { id: string; authorId: string; text: string; createdAt: string };
+export type Checkin = {
+  id: string; groupId: string; authorId: string; goalId?: string; title: string; notes: string;
+  photoUrl?: string; createdAt: string; reactions: Record<Cheer, number>; comments: CheckinComment[];
+};
+export type State = { members: Member[]; groups: Group[]; goals: Goal[]; checkins: Checkin[] };
 export type Mutation = (path: string, method: string, body?: object) => Promise<State>;
 export const yearOptions = (state: State, ...extra: number[]) => [...new Set([2026, 2027, ...state.goals.map((goal) => goal.year), ...extra])].sort((a, b) => a - b);
 export const completion = (total: number, achieved: number) => total ? Math.round(achieved / total * 100) : 0;

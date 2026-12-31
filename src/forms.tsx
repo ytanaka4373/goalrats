@@ -136,7 +136,7 @@ export function ManageGroup({ group, state, mutate, onClose, onDeleted }: {
   }
   return <Dialog title={confirm ? (confirm.member ? 'Remove this member?' : 'Delete this group?') : 'Manage group'} onClose={onClose}>
     {confirm ? <>
-      <p>{confirm.member ? `${confirm.label} and their goals will be removed from this group only.` : `“${confirm.label}” and all its goals will be permanently deleted.`}</p>
+      <p>{confirm.member ? `${confirm.label} and their goals, check-ins, photos, and comments will be removed from this group only.` : `“${confirm.label}” and all its goals, check-ins, photos, and comments will be permanently deleted.`}</p>
       <div className="dialog-actions"><button className="button outline" disabled={saving} onClick={() => { setConfirm(undefined); setError(''); }}>Cancel</button><button className="button primary" disabled={saving} onClick={() => void remove()}>{confirm.member ? 'Remove member' : 'Delete group'}</button></div>
     </> : <>
       <form onSubmit={save}><label>Group name<input id="manage-group-name" name="name" value={name} maxLength={80} required onChange={(e) => setName(e.target.value)} /></label>

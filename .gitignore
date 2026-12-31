@@ -1,5 +1,6 @@
 node_modules/
 dist/
 dist-polish/
+dist-checkins/
 data/
 *.log

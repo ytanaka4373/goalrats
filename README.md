@@ -17,7 +17,9 @@ Open http://localhost:3000. The Express server serves both the frontend and API 
 - **My Goals** collects the acting member’s goals across groups. The **Acting as** menu lets you try a different friend’s view.
 - **Add Goal → Quick List** saves a batch of goals to one person, group, year, and category. Paste one goal per line; bullets and numbering are optional.
 - Open a group and select **Start Year-End Walkthrough** to unfold goals one at a time, share a memory, mark progress, or roll a goal into the next year.
+- Open **Check-ins** in a group to post a small win with an optional photo, cheer, or comment. **Leaderboard** counts 10 points per check-in, 25 per achieved goal, and uses your active UTC-day streak to break ties.
+- Photos (JPG, PNG, GIF, or WebP up to 5 MB) are stored separately in `data/uploads/`. The first startup on an older data file adds example check-ins for its existing demo groups without replacing goals.
 
-This is a shared demo, not an authenticated private workspace. Anyone who can access the app can switch members and edit demo data.
+This is a shared demo, not an authenticated private workspace. Anyone who can access the app can switch members and edit demo data. Only upload photos you are comfortable sharing with everyone who has access to the app.
 
 Run `npm test` for the Quick List parser and server tests. The build also runs `npm run typecheck`.

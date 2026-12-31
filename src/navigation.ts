@@ -1,5 +1,6 @@
-export type View = { location: string; active: string; year: number };
-const defaults: View = { location: 'home', active: 'yuki', year: 2026 };
+export type GroupTab = 'goals' | 'checkins' | 'leaderboard';
+export type View = { location: string; active: string; year: number; tab: GroupTab };
+const defaults: View = { location: 'home', active: 'yuki', year: 2026, tab: 'goals' };
 const key = 'wishbook:view';
 const yearKey = (location: string) => `wishbook:year:${location}`;
 
@@ -23,23 +24,37 @@ export function yearFor(location: string, available: number[] = []) {
 
 export function readView(): View {
   const query = new URLSearchParams(window.location.search);
-  const explicit = ['group', 'as', 'year'].some((part) => query.has(part));
+  const explicit = ['group', 'as', 'year', 'tab'].some((part) => query.has(part));
   const source = explicit ? query : new URLSearchParams(read(key) ?? '');
   const location = source.get('group') || defaults.location;
-  return { location, active: source.get('as') || defaults.active, year: parseYear(source.get('year'), location) ?? defaults.year };
+  const tab = source.get('tab');
+  return { location, active: source.get('as') || defaults.active, year: parseYear(source.get('year'), location) ?? defaults.year,
+    tab: location !== 'home' && (tab === 'checkins' || tab === 'leaderboard') ? tab : 'goals' };
 }
 
-export function storeView(view: View, mode: 'push' | 'replace' | 'none') {
-  const url = new URL(window.location.href);
+function viewParams(view: View) {
   const saved = new URLSearchParams();
   saved.set('group', view.location);
   saved.set('as', view.active);
   saved.set('year', view.year === 0 ? 'all' : String(view.year));
+  if (view.location !== 'home') saved.set('tab', view.tab);
+  return saved;
+}
+
+export function viewUrl(view: View) {
+  const url = new URL(window.location.href);
+  const saved = viewParams(view);
+  if (!saved.has('tab')) url.searchParams.delete('tab');
   saved.forEach((value, key) => url.searchParams.set(key, value));
+  return url;
+}
+
+export function storeView(view: View, mode: 'push' | 'replace' | 'none') {
+  const url = viewUrl(view);
   if (url.href !== window.location.href && mode !== 'none') {
     if (mode === 'push') window.history.pushState(null, '', url);
     else window.history.replaceState(null, '', url);
   }
-  write(key, saved.toString());
-  write(yearKey(view.location), saved.get('year')!);
+  write(key, viewParams(view).toString());
+  write(yearKey(view.location), view.year === 0 ? 'all' : String(view.year));
 }

@@ -1,28 +1,32 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { createApp } from '../server/index.mjs';
+import { seed } from '../server/seed.mjs';
+import { activeStreak, rankMembers } from '../src/activity-stats.mjs';
 import { parseQuickList, quickListEntries } from '../src/quick-list.mjs';
 
-async function setup(t) {
+async function setup(t, existing) {
   const dir = await mkdtemp(join(tmpdir(), 'wishbook-test-'));
   const file = join(dir, 'state.json');
+  if (existing) await writeFile(file, JSON.stringify(existing));
   const server = createApp(file).listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(async () => {
     await new Promise((resolve, reject) => server.close((err) => err ? reject(err) : resolve()));
     await rm(dir, { recursive: true, force: true });
   });
+  const url = `http://127.0.0.1:${server.address().port}`;
   const call = async (path, method = 'GET', body) => {
-    const response = await fetch(`http://127.0.0.1:${server.address().port}/api${path}`, {
+    const response = await fetch(`${url}/api${path}`, {
       method, ...(body ? { body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' } } : {}),
     });
     return [response.status, await response.json()];
   };
-  return { call, file };
+  return { call, file, url };
 }
 
 test('Quick List keeps Unicode goals and removes pasted bullets, numbering and blank lines', () => {
@@ -140,4 +144,93 @@ test('Group management validates renames and removes only goals belonging to the
   assert.equal((await call('/groups/college', 'DELETE'))[0], 404);
   const [, created] = await call('/groups', 'POST', { name: 'Solo', memberId: 'yuki' });
   assert.equal((await call(`/groups/${created.groups.at(-1).id}/members/yuki`, 'DELETE'))[0], 400);
+});
+
+test('Legacy notebooks gain example check-ins without replacing their existing goals', async (t) => {
+  const { checkins: _checkins, ...legacy } = seed();
+  legacy.goals = legacy.goals.slice(1);
+  const { call, file } = await setup(t, legacy);
+  const [, updated] = await call('/state');
+  assert.deepEqual(updated.goals, legacy.goals);
+  assert.equal(updated.checkins.some((item) => item.goalId === 'seed-1'), false);
+  assert.deepEqual(new Set(updated.checkins.map((item) => item.groupId)), new Set(['college', 'runners', 'tokyo']));
+  assert.ok(updated.checkins.some((item) => item.comments.length && item.reactions['❤️'] > 0));
+  assert.deepEqual(JSON.parse(await readFile(file, 'utf8')).checkins, updated.checkins);
+});
+
+const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jH1sAAAAASUVORK5CYII=';
+
+test('Check-ins persist with optional photos and goal links; cheers, comments, and author-controlled deletion update the feed', async (t) => {
+  const { call, url, file } = await setup(t);
+  const [, initial] = await call('/state');
+  const input = { groupId: 'runners', authorId: 'yuki', goalId: 'seed-2', title: ' Sunrise 5K ', notes: ' Corri com amigos. ' };
+  assert.equal((await call('/checkins', 'POST', { ...input, title: ' ' }))[0], 400);
+  assert.equal((await call('/checkins', 'POST', { ...input, groupId: 'college' }))[0], 400);
+  assert.equal((await call('/checkins', 'POST', { ...input, goalId: 'seed-13' }))[0], 400);
+  assert.equal((await call('/checkins', 'POST', { ...input, authorId: 'maya' }))[0], 400);
+  assert.equal((await call('/checkins', 'POST', { ...input, photo: 'data:image/png;base64,SGVsbG8=' }))[0], 400);
+  assert.equal((await call('/checkins', 'POST', { ...input, photo: 'data:image/svg+xml;base64,' + png }))[0], 400);
+  assert.equal((await call('/checkins', 'POST', { ...input, photo: 'data:image/png;base64,' + png + 'A'.repeat(7 * 1024 * 1024) }))[0], 413);
+  assert.equal((await call('/state'))[1].checkins.length, initial.checkins.length);
+  const [status, posted] = await call('/checkins', 'POST', { ...input, photo: 'data:image/png;base64,' + png });
+  assert.equal(status, 200);
+  const item = posted.checkins.at(-1);
+  assert.equal(item.title, 'Sunrise 5K');
+  assert.equal(item.notes, 'Corri com amigos.');
+  assert.equal(item.goalId, 'seed-2');
+  assert.equal(item.photo, undefined);
+  assert.match(item.photoUrl, /^\/uploads\/[a-f\d-]+\.png$/);
+  assert.deepEqual(item.comments, []);
+  const image = await fetch(url + item.photoUrl);
+  assert.equal(image.status, 200);
+  assert.equal(image.headers.get('content-type'), 'image/png');
+  assert.equal(image.headers.get('x-content-type-options'), 'nosniff');
+  assert.deepEqual(Buffer.from(await image.arrayBuffer()), Buffer.from(png, 'base64'));
+
+  const path = `/checkins/${item.id}`;
+  assert.equal((await call(path + '/comments', 'POST', { authorId: 'kenji', text: '' }))[0], 400);
+  assert.equal((await call(path + '/comments', 'POST', { authorId: 'maya', text: 'Great work!' }))[0], 403);
+  assert.equal((await call(path + '/reactions', 'POST', { authorId: 'kenji', emoji: 'nope' }))[0], 400);
+  const [, commented] = await call(path + '/comments', 'POST', { authorId: 'kenji', text: ' Nice run! ' });
+  assert.deepEqual(commented.checkins.at(-1).comments.map(({ text, authorId }) => [text, authorId]), [['Nice run!', 'kenji']]);
+  const [, cheered] = await call(path + '/reactions', 'POST', { authorId: 'sofia', emoji: '🎉' });
+  assert.equal(cheered.checkins.at(-1).reactions['🎉'], 1);
+  assert.deepEqual(JSON.parse(await readFile(file, 'utf8')).checkins, cheered.checkins);
+  assert.equal((await call(path, 'DELETE', { authorId: 'sofia' }))[0], 403);
+  const [deletedStatus, deleted] = await call(path, 'DELETE', { authorId: 'yuki' });
+  assert.equal(deletedStatus, 200);
+  assert.equal(deleted.checkins.some((checkin) => checkin.id === item.id), false);
+  assert.equal((await fetch(url + item.photoUrl)).status, 404);
+  assert.equal((await call(path, 'DELETE', { authorId: 'yuki' }))[0], 404);
+
+  const [generalStatus, general] = await call('/checkins', 'POST', { ...input, goalId: '', notes: undefined });
+  assert.equal(generalStatus, 200);
+  assert.equal(general.checkins.at(-1).goalId, undefined);
+  assert.equal(general.checkins.at(-1).photoUrl, undefined);
+  assert.equal(general.checkins.at(-1).notes, '');
+});
+
+test('Removing a group or member clears their group check-ins, comments and photos only', async (t) => {
+  const { call, url } = await setup(t);
+  const [, posted] = await call('/checkins', 'POST', { authorId: 'yuki', groupId: 'college', title: 'A photo', photo: 'data:image/png;base64,' + png });
+  const item = posted.checkins.at(-1);
+  const [, removed] = await call('/groups/college/members/yuki', 'DELETE');
+  assert.equal(removed.checkins.some((checkin) => checkin.groupId === 'college' && (checkin.authorId === 'yuki' || checkin.comments.some((c) => c.authorId === 'yuki'))), false);
+  assert.equal((await fetch(url + item.photoUrl)).status, 404);
+  const [, deleted] = await call('/groups/college', 'DELETE');
+  assert.deepEqual(deleted.checkins, posted.checkins.filter((checkin) => checkin.groupId !== 'college'));
+});
+
+test('Streaks count distinct UTC days through today or yesterday; leaderboard ranks by points then streak', () => {
+  const entry = (day, authorId = 'a') => ({ authorId, createdAt: `2027-01-0${day}T13:00:00.000Z` });
+  const now = Date.parse('2027-01-05T02:00:00.000Z');
+  assert.equal(activeStreak([], now), 0);
+  assert.equal(activeStreak([entry(3)], now), 0);
+  assert.equal(activeStreak([entry(4), entry(4), entry(3)], now), 2);
+  assert.equal(activeStreak([entry(5), entry(4), entry(2)], now), 2);
+  const members = [{ id: 'a', name: 'Al' }, { id: 'b', name: 'Bea' }, { id: 'c', name: 'Cam' }];
+  const scores = rankMembers(members, [entry(5), entry(5), entry(4, 'b'), entry(3, 'b')], [{ authorId: 'c', status: 'achieved' }], now);
+  assert.deepEqual(scores.map(({ member, checkins, streak, achieved, score }) => [member.id, checkins, streak, achieved, score]), [
+    ['c', 0, 0, 1, 25], ['b', 2, 2, 0, 20], ['a', 2, 1, 0, 20],
+  ]);
 });

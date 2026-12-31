@@ -11,11 +11,11 @@ export function GroupIcon({ icon, size = 19 }: { icon: string; size?: number }) 
   return <Icon aria-hidden="true" size={size} />;
 }
 
-export function Reactions({ goal, disabled, onReaction }: { goal: Goal; disabled: boolean; onReaction: (emoji: Cheer) => void }) {
+export function Reactions({ item, kind = 'goal', disabled, onReaction }: { item: Pick<Goal, 'title' | 'reactions'>; kind?: 'goal' | 'check-in'; disabled: boolean; onReaction: (emoji: Cheer) => void }) {
   const icons = { '🎉': [PartyPopper, 'Celebrate'], '🔥': [Flame, 'Fire'], '❤️': [Heart, 'Love'] } as const;
-  return <div className="reactions" aria-label="Cheer for this goal">{cheers.map((emoji) => {
+  return <div className="reactions" aria-label={`Cheer for this ${kind}`}>{cheers.map((emoji) => {
     const [Icon, label] = icons[emoji];
-    return <button type="button" key={emoji} disabled={disabled} aria-label={`${label}: cheer for ${goal.title} (${goal.reactions[emoji]})`} onClick={() => onReaction(emoji)}><Icon size={15} />{goal.reactions[emoji] > 0 && <span>{goal.reactions[emoji]}</span>}</button>;
+    return <button type="button" key={emoji} disabled={disabled} aria-label={`${label}: cheer for ${item.title} (${item.reactions[emoji]})`} onClick={() => onReaction(emoji)}><Icon size={15} />{item.reactions[emoji] > 0 && <span>{item.reactions[emoji]}</span>}</button>;
   })}</div>;
 }
 

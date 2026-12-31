@@ -1,10 +1,11 @@
 import { StrictMode, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { BookOpen, CalendarDays, Check, ChevronDown, Circle, Clock3, Compass, Ellipsis, Flag, LayoutGrid, NotebookPen, Plus, Settings2, Sparkles, Target, Users, X } from 'lucide-react';
+import { Activity, BookOpen, CalendarDays, Check, ChevronDown, Circle, Clock3, Compass, Ellipsis, Flag, LayoutGrid, NotebookPen, Plus, Settings2, Sparkles, Target, Trophy, Users, X } from 'lucide-react';
+import { ActivitySummary, CheckinFeed, CheckinForm, Leaderboard } from './activity';
 import { Avatar, AvatarStack, Dialog, GroupIcon, Reactions, RolloverDialog, StatusSelect } from './components';
 import { GoalForm, GroupForm, ManageGroup } from './forms';
 import { categories, completion, hasRolloverCopy, statuses, yearOptions, type Cheer, type Goal, type Group, type Mutation, type State, type Status } from './model';
-import { readView, storeView, yearFor, type View } from './navigation';
+import { readView, storeView, viewUrl, yearFor, type GroupTab, type View } from './navigation';
 import { Walkthrough } from './walkthrough';
 import './style.css';
 
@@ -15,14 +16,19 @@ async function request(path: string, method = 'GET', body?: object): Promise<Sta
   return result;
 }
 
-type Modal = { kind: 'add' | 'group' | 'member' | 'manage' } | { kind: 'edit' | 'delete'; goal: Goal };
+type Modal = { kind: 'add' | 'group' | 'member' | 'manage' } | { kind: 'edit' | 'delete'; goal: Goal } | { kind: 'checkin'; group: Group; goal?: Goal };
+const groupTabs = [
+  { id: 'goals', label: 'Goals', Icon: NotebookPen },
+  { id: 'checkins', label: 'Check-ins', Icon: Activity },
+  { id: 'leaderboard', label: 'Leaderboard', Icon: Trophy },
+] as const;
 
 function App() {
   const [state, setState] = useState<State>();
   const [loadingError, setLoadingError] = useState('');
   const [error, setError] = useState('');
   const [view, setView] = useState(readView);
-  const { active, location, year } = view;
+  const { active, location, year, tab } = view;
   const [groupFilter, setGroupFilter] = useState('');
   const [memberFilter, setMemberFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
@@ -38,8 +44,10 @@ function App() {
     setLoadingError('');
     request('/state').then((result) => {
       const saved = readView();
+      const found = result.groups.some((group) => group.id === saved.location);
       const next = { ...saved,
-        location: result.groups.some((group) => group.id === saved.location) ? saved.location : 'home',
+        location: found ? saved.location : 'home',
+        tab: found ? saved.tab : 'goals' as const,
         active: result.members.some((member) => member.id === saved.active) ? saved.active : 'yuki',
       };
       storeView(next, 'replace');
@@ -113,10 +121,13 @@ function App() {
   function navigate(next: string, nextActive = active) {
     if (location !== next || active !== nextActive) {
       const available = state?.goals.filter((goal) => next === 'home' ? goal.authorId === nextActive : goal.groupId === next).map((goal) => goal.year);
-      changeView({ location: next, active: nextActive, year: location === next ? year : yearFor(next, available) });
+      changeView({ location: next, active: nextActive, year: location === next ? year : yearFor(next, available), tab: 'goals' });
       setToast(undefined);
     }
     resetFilters();
+  }
+  function changeTab(next: GroupTab) {
+    changeView({ ...view, tab: next });
   }
   const setYear = (next: number) => changeView({ ...view, year: next });
   const goalSaved = (count: number, savedYear: number, edited: boolean) =>
@@ -127,6 +138,9 @@ function App() {
   const group = state.groups.find((item) => item.id === location);
   const members = state.members.filter((member) => group?.memberIds.includes(member.id));
   const myGroups = state.groups.filter((item) => item.memberIds.includes(active));
+  const groupCheckins = group ? state.checkins.filter((item) => item.groupId === group.id) : [];
+  const groupGoals = group ? state.goals.filter((item) => item.groupId === group.id) : [];
+  const myCheckins = (group ? groupCheckins : state.checkins).filter((item) => item.authorId === active);
   const matching = state.goals.filter((goal) => (group ? goal.groupId === group.id : goal.authorId === active) && (!year || year === goal.year));
   const filtered = matching.filter((goal) => (!groupFilter || goal.groupId === groupFilter) &&
     (!memberFilter || goal.authorId === memberFilter) && (!statusFilter || goal.status === statusFilter) && (!categoryFilter || goal.category === categoryFilter));
@@ -134,13 +148,17 @@ function App() {
   const progress = filtered.filter((goal) => goal.status === 'in_progress').length;
   const percent = completion(filtered.length, achieved);
   const years = yearOptions(state, ...(year ? [year] : []));
-  const renderCard = (goal: Goal) => <GoalCard key={goal.id} goal={goal} group={state.groups.find((item) => item.id === goal.groupId)!} showGroup={!group} busy={busy}
+  const renderCard = (goal: Goal) => {
+    const goalGroup = state.groups.find((item) => item.id === goal.groupId)!;
+    return <GoalCard key={goal.id} goal={goal} group={goalGroup} showGroup={!group} busy={busy}
+    onCheckin={goal.authorId === active && goalGroup.memberIds.includes(active) ? () => setModal({ kind: 'checkin', group: goalGroup, goal }) : undefined}
     onStatus={(status) => {
       if (status !== 'rolled_over' && hasRolloverCopy(goal, state.goals)) setRollover({ goal, status });
       else void action(`/goals/${goal.id}`, 'PATCH', { status });
     }}
     onReaction={(emoji) => void action(`/goals/${goal.id}/reactions`, 'POST', { emoji })}
     onEdit={() => setModal({ kind: 'edit', goal })} onDelete={() => { setError(''); setModal({ kind: 'delete', goal }); }} />;
+  };
 
   return <>
     <div className="app-shell" inert={walk}>
@@ -169,10 +187,12 @@ function App() {
               <h1>{group?.name ?? 'My Goals'}<span>.</span></h1>
               <p>{group ? group.description || 'A shared notebook for your friend group.' : 'All the little (and big) things you’re working toward, across every friend group.'}</p>
               {group && <div className="group-people"><AvatarStack members={members} /><span>{members.length} {members.length === 1 ? 'friend' : 'friends'}</span><button className="button outline small" onClick={() => setModal({ kind: 'member' })}><Plus size={15} /> Add Member</button><button className="button outline small" onClick={() => setModal({ kind: 'manage' })}><Settings2 size={15} /> Manage group</button></div>}
+              <ActivitySummary checkins={myCheckins} />
             </div>
             <div className="hero-actions">
-              {group && <button className="button outline walk-button" onClick={() => setWalk(true)}><Sparkles size={16} /> Start Year-End Walkthrough</button>}
-              <button className="button primary" onClick={() => setModal({ kind: 'add' })} disabled={!group && !myGroups.length}><Plus size={19} /> Add Goal</button>
+              {group && tab === 'goals' && <button className="button outline walk-button" onClick={() => setWalk(true)}><Sparkles size={16} /> Start Year-End Walkthrough</button>}
+              {group && tab !== 'checkins' && <button className="button outline" disabled={!group.memberIds.includes(active)} onClick={() => setModal({ kind: 'checkin', group })}><Activity size={17} /> Log Check-in</button>}
+              {(!group || tab === 'goals') && <button className="button primary" onClick={() => setModal({ kind: 'add' })} disabled={!group && !myGroups.length}><Plus size={19} /> Add Goal</button>}
             </div>
           </section>
           {!group && <section className="stats" aria-label="Goal summary">
@@ -181,7 +201,14 @@ function App() {
             <Stat icon={Clock3} label="In progress" value={String(progress)} tone="amber" />
             <Stat icon={Flag} label="Completion" value={`${percent}%`} tone="indigo" />
           </section>}
-          <section className="goals-section" aria-label={group ? 'Group goals' : 'Your goals'}>
+          {group && <nav className="group-tabs" aria-label="Group sections">{groupTabs.map(({ id, label, Icon }) => <a key={id} href={viewUrl({ ...view, tab: id }).href} aria-current={tab === id ? 'page' : undefined} onClick={(e) => {
+            if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+            e.preventDefault();
+            changeTab(id);
+          }}><Icon size={17} /> {label}</a>)}</nav>}
+          {group && tab === 'checkins' && <CheckinFeed key={group.id} checkins={groupCheckins} members={members} goals={groupGoals} active={active} mutate={mutate} onLog={() => setModal({ kind: 'checkin', group })} />}
+          {group && tab === 'leaderboard' && <Leaderboard members={members} goals={groupGoals} checkins={groupCheckins} />}
+          {(!group || tab === 'goals') && <section className="goals-section" aria-label={group ? 'Group goals' : 'Your goals'}>
             <div className="section-heading"><div><h2>{group ? 'The goal sheets' : 'Your goal list'}</h2><p>{group ? 'A little piece of paper for everyone’s plans.' : 'One small step at a time.'}</p></div><span className="section-count">{filtered.length} {filtered.length === 1 ? 'goal' : 'goals'}</span></div>
             <div className="filters">
               <label><CalendarDays size={16} /><select id="year-filter" name="year" aria-label="Year" value={year} onChange={(e) => setYear(Number(e.target.value))}>{years.map((item) => <option key={item}>{item}</option>)}{!group && <option value={0}>All years</option>}</select><ChevronDown size={13} /></label>
@@ -199,7 +226,7 @@ function App() {
                 const goals = filtered.filter((item) => item.authorId === member.id);
                 return goals.length > 0 && <section className="member-sheet notebook" key={member.id}><header><Avatar member={member} /><h3 className="handwritten">Metas {year} — {member.name}</h3><span>{goals.length} {goals.length === 1 ? 'goal' : 'goals'}</span></header><div className="goal-grid">{goals.map(renderCard)}</div></section>;
               })}</div>}
-          </section>
+          </section>}
           <footer>Made for wishes worth sharing.<Sparkles size={14} /></footer>
         </div>
       </main>
@@ -212,6 +239,14 @@ function App() {
       <div className="dialog-actions"><button className="button outline" onClick={() => { setError(''); setModal(undefined); }}>Cancel</button><button className="button primary" disabled={busy} onClick={async () => { if (await action(`/goals/${modal.goal.id}`, 'DELETE')) setModal(undefined); }}>Delete goal</button></div>
     </Dialog>}
     {modal?.kind === 'manage' && group && <ManageGroup group={group} state={state} mutate={mutate} onClose={() => setModal(undefined)} onDeleted={() => navigate('home')} />}
+    {modal?.kind === 'checkin' && <CheckinForm group={modal.group} active={active} goals={state.goals.filter((item) => item.groupId === modal.group.id && item.authorId === active)} goal={modal.goal}
+      mutate={mutate} onClose={() => setModal(undefined)} onSaved={() => {
+        const target = modal.group.id;
+        resetFilters();
+        changeView({ ...view, location: target, year: location === target ? year : yearFor(target, state.goals.filter((item) => item.groupId === target).map((item) => item.year)), tab: 'checkins' });
+        setModal(undefined);
+        setToast({ text: 'Check-in posted.' });
+      }} />}
     {rollover && <RolloverDialog saving={busy} onClose={() => setRollover(undefined)} onChoose={async (decision) => {
       const { goal, status } = rollover;
       await action(`/goals/${goal.id}`, 'PATCH', { status, undoRollover: decision });
@@ -228,9 +263,9 @@ function Stat({ icon: Icon, label, value, tone }: { icon: typeof Target; label: 
   return <div className="stat"><span className={`stat-icon ${tone}`}><Icon size={21} /></span><div><span>{label}</span><strong>{value}</strong></div></div>;
 }
 
-function GoalCard({ goal, group, showGroup, busy, onEdit, onDelete, onStatus, onReaction }: {
+function GoalCard({ goal, group, showGroup, busy, onEdit, onDelete, onStatus, onReaction, onCheckin }: {
   goal: Goal; group: Group; showGroup: boolean; busy: boolean; onEdit: () => void; onDelete: () => void;
-  onStatus: (status: Status) => void; onReaction: (emoji: Cheer) => void;
+  onStatus: (status: Status) => void; onReaction: (emoji: Cheer) => void; onCheckin?: () => void;
 }) {
   return <article className={`goal-card category-${goal.category.toLowerCase()}`}>
     <div className="card-top"><div className="card-labels">{showGroup && <span className="card-group"><GroupIcon icon={group.emoji} size={14} /> {group.name} · {goal.year}</span>}<span className="category-tag">{goal.category}</span></div>
@@ -239,8 +274,9 @@ function GoalCard({ goal, group, showGroup, busy, onEdit, onDelete, onStatus, on
     <h3>{goal.title}</h3>
     {goal.notes && <p className="goal-notes">{goal.notes}</p>}
     <div className="card-bottom"><StatusSelect status={goal.status} title={goal.title} disabled={busy} onChange={onStatus} />
-      <Reactions goal={goal} disabled={busy} onReaction={onReaction} />
+      <Reactions item={goal} disabled={busy} onReaction={onReaction} />
     </div>
+    {onCheckin && <button className="goal-checkin" disabled={busy} onClick={onCheckin}><Activity size={15} /> Check in</button>}
   </article>;
 }
 
