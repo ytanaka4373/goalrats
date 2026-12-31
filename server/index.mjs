@@ -1,7 +1,7 @@
 import express from 'express';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { seed } from './seed.mjs';
 
@@ -13,7 +13,7 @@ const clock = () => new Date().toISOString();
 const clean = (value) => typeof value === 'string' ? value.trim() : '';
 const validYear = (year) => Number.isInteger(year) && year >= 1900 && year < 9999;
 
-export function createApp(file = fileURLToPath(new URL('../data/wishbook.json', import.meta.url))) {
+export function createApp(file = process.env.WISHBOOK_DATA_FILE || fileURLToPath(new URL('../data/wishbook.json', import.meta.url))) {
   const app = express();
   const save = (state) => {
     mkdirSync(dirname(file), { recursive: true });
@@ -42,6 +42,20 @@ export function createApp(file = fileURLToPath(new URL('../data/wishbook.json', 
     commit({ ...state, groups: [...state.groups, group] }, res);
   });
 
+  app.patch('/api/groups/:id', (req, res) => {
+    const group = state.groups.find(({ id }) => id === req.params.id);
+    if (!group) return reject(res, 'Group not found.', 404);
+    const name = clean(req.body?.name);
+    if (!name || name.length > 80) return reject(res, 'Enter a group name of up to 80 characters.');
+    commit({ ...state, groups: state.groups.map((item) => item === group ? { ...item, name } : item) }, res);
+  });
+
+  app.delete('/api/groups/:id', (req, res) => {
+    const groups = state.groups.filter(({ id }) => id !== req.params.id);
+    if (groups.length === state.groups.length) return reject(res, 'Group not found.', 404);
+    commit({ ...state, groups, goals: state.goals.filter((goal) => goal.groupId !== req.params.id) }, res);
+  });
+
   app.post('/api/groups/:id/members', (req, res) => {
     const group = state.groups.find(({ id }) => id === req.params.id);
     if (!group) return reject(res, 'Group not found.', 404);
@@ -56,6 +70,15 @@ export function createApp(file = fileURLToPath(new URL('../data/wishbook.json', 
     if (group.memberIds.includes(member.id)) return reject(res, 'This friend is already in the group.');
     commit({ ...state, members: existing ? state.members : [...state.members, member],
       groups: state.groups.map((item) => item === group ? { ...group, memberIds: [...group.memberIds, member.id] } : item) }, res);
+  });
+
+  app.delete('/api/groups/:id/members/:memberId', (req, res) => {
+    const group = state.groups.find(({ id }) => id === req.params.id);
+    const { memberId } = req.params;
+    if (!group?.memberIds.includes(memberId)) return reject(res, 'Group member not found.', 404);
+    if (group.memberIds.length === 1) return reject(res, 'A group needs at least one member. Delete the group instead.');
+    commit({ ...state, groups: state.groups.map((item) => item === group ? { ...group, memberIds: group.memberIds.filter((id) => id !== memberId) } : item),
+      goals: state.goals.filter((goal) => goal.groupId !== group.id || goal.authorId !== memberId) }, res);
   });
 
   app.post('/api/goals', (req, res) => {
@@ -79,7 +102,7 @@ export function createApp(file = fileURLToPath(new URL('../data/wishbook.json', 
   app.patch('/api/goals/:id', (req, res) => {
     const original = state.goals.find(({ id }) => id === req.params.id);
     if (!original) return reject(res, 'Goal not found.', 404);
-    const { title, notes, category, status, yearEndNote } = req.body ?? {};
+    const { title, notes, category, status, yearEndNote, undoRollover } = req.body ?? {};
     if ((title !== undefined && (!clean(title) || clean(title).length > 180)) ||
       (notes !== undefined && (typeof notes !== 'string' || clean(notes).length > 2000)) ||
       (yearEndNote !== undefined && (typeof yearEndNote !== 'string' || clean(yearEndNote).length > 2000)) ||
@@ -93,8 +116,16 @@ export function createApp(file = fileURLToPath(new URL('../data/wishbook.json', 
       ...(category !== undefined ? { category } : {}),
       ...(status !== undefined ? { status } : {}),
     };
-    const goals = state.goals.map((item) => item === original ? goal : item);
-    if (status === 'rolled_over' && !goal.rolloverId) {
+    let goals = state.goals.map((item) => item === original ? goal : item);
+    if (original.status === 'rolled_over' && status && status !== 'rolled_over' && original.rolloverId) {
+      const copy = goals.find((item) => item.id === original.rolloverId);
+      if (copy && !['remove', 'keep'].includes(undoRollover)) return reject(res, 'Choose whether to keep or remove the next-year copy.', 409);
+      if (copy && undoRollover === 'remove') {
+        goals = goals.filter((item) => item !== copy);
+        delete goal.rolloverId;
+      } else if (!copy) delete goal.rolloverId;
+    }
+    if (status === 'rolled_over' && !goals.some((item) => item.id === goal.rolloverId)) {
       if (!validYear(goal.year + 1)) return reject(res, 'This goal cannot be rolled into the next year.');
       goal.rolloverId = randomUUID();
       const { groupId, authorId, year, title, notes, category } = goal;
@@ -120,7 +151,7 @@ export function createApp(file = fileURLToPath(new URL('../data/wishbook.json', 
   });
 
   app.use('/api', (_req, res) => reject(res, 'Endpoint not found.', 404));
-  app.use(express.static(fileURLToPath(new URL('../dist/', import.meta.url))));
+  app.use(express.static(process.env.WISHBOOK_DIST ? resolve(process.env.WISHBOOK_DIST) : fileURLToPath(new URL('../dist/', import.meta.url))));
   app.use((error, _req, res, _next) => {
     if (error.status >= 400 && error.status < 500) return reject(res, 'Invalid request.', error.status);
     console.error(error);

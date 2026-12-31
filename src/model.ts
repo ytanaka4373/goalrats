@@ -14,9 +14,10 @@ export type Group = { id: string; name: string; emoji: string; color: string; de
 export type Goal = {
   id: string; groupId: string; authorId: string; year: number; title: string; notes: string;
   category: Category; status: Status; reactions: Record<Cheer, number>;
-  yearEndNote?: string; createdAt: string; updatedAt: string;
+  yearEndNote?: string; rolloverId?: string; createdAt: string; updatedAt: string;
 };
 export type State = { members: Member[]; groups: Group[]; goals: Goal[] };
 export type Mutation = (path: string, method: string, body?: object) => Promise<State>;
 export const yearOptions = (state: State, ...extra: number[]) => [...new Set([2026, 2027, ...state.goals.map((goal) => goal.year), ...extra])].sort((a, b) => a - b);
 export const completion = (total: number, achieved: number) => total ? Math.round(achieved / total * 100) : 0;
+export const hasRolloverCopy = (goal: Goal, goals: Goal[]) => goal.status === 'rolled_over' && goals.some((item) => item.id === goal.rolloverId);

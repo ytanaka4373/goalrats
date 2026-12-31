@@ -1,11 +1,11 @@
 import { useState, type FormEvent } from 'react';
-import { List, PencilLine } from 'lucide-react';
-import { Dialog } from './components';
+import { List, PencilLine, Trash2, UserMinus } from 'lucide-react';
+import { Dialog, GroupIcon, groupIconOptions } from './components';
 import { categories, type Category, type Goal, type Group, type Mutation, type State } from './model';
-import { parseQuickList } from './quick-list.mjs';
+import { quickListEntries } from './quick-list.mjs';
 
-export function GoalForm({ state, active, group, goal, year, mutate, onClose }: {
-  state: State; active: string; group?: Group; goal?: Goal; year: number; mutate: Mutation; onClose: () => void;
+export function GoalForm({ state, active, group, goal, year, mutate, onSaved, onClose }: {
+  state: State; active: string; group?: Group; goal?: Goal; year: number; mutate: Mutation; onSaved: (count: number, year: number, edited: boolean) => void; onClose: () => void;
 }) {
   const groups = group ? [group] : state.groups.filter((item) => item.memberIds.includes(active));
   const [groupId, setGroupId] = useState(goal?.groupId ?? groups[0]?.id ?? '');
@@ -19,17 +19,21 @@ export function GoalForm({ state, active, group, goal, year, mutate, onClose }: 
   const [quick, setQuick] = useState(false);
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
-  const titles = quick ? parseQuickList(list) : [title.trim()];
+  const entries = quickListEntries(list);
+  const titles = quick ? entries.map((entry) => entry.title) : [title.trim()];
 
   async function submit(e: FormEvent) {
     e.preventDefault();
     setError('');
     if (!titles.length || titles.some((item) => !item)) return setError('Write at least one goal.');
-    if (titles.length > 50 || titles.some((item) => item.length > 180)) return setError('Add up to 50 goals, each 180 characters or fewer.');
+    const long = quick && entries.find((entry) => entry.title.length > 180);
+    if (long) return setError(`Line ${long.line} exceeds 180 characters.`);
+    if (titles.length > 50) return setError('Add up to 50 goals at a time.');
     setSaving(true);
     try {
       if (goal) await mutate(`/goals/${goal.id}`, 'PATCH', { title, notes, category });
       else await mutate('/goals', 'POST', { groupId, authorId: author, year: goalYear, category, titles, notes: quick ? '' : notes });
+      onSaved(titles.length, goalYear, Boolean(goal));
       onClose();
     } catch (err) { setError((err as Error).message); }
     finally { setSaving(false); }
@@ -39,24 +43,24 @@ export function GoalForm({ state, active, group, goal, year, mutate, onClose }: 
     <form onSubmit={submit}>
       {!goal && <>
         <div className="segmented">
-          <button type="button" aria-pressed={!quick} onClick={() => setQuick(false)}><PencilLine size={16} /> Single Goal</button>
-          <button type="button" aria-pressed={quick} onClick={() => setQuick(true)}><List size={17} /> Quick List</button>
+          <button type="button" aria-pressed={!quick} onClick={() => { setQuick(false); setError(''); }}><PencilLine size={16} /> Single Goal</button>
+          <button type="button" aria-pressed={quick} onClick={() => { setQuick(true); setError(''); }}><List size={17} /> Quick List</button>
         </div>
         <div className="form-grid">
-          <label>Group<select value={groupId} required onChange={(e) => {
+          <label>Group<select id="goal-group" name="groupId" value={groupId} required onChange={(e) => {
             const next = groups.find((item) => item.id === e.target.value);
             setGroupId(e.target.value);
             setAuthor(next?.memberIds.includes(active) ? active : next?.memberIds[0] ?? '');
           }}>{groups.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
-          {group && <label>Writing for<select value={author} required onChange={(e) => setAuthor(e.target.value)}>{authors.map((member) => <option key={member.id} value={member.id}>{member.name}</option>)}</select></label>}
-          <label>Year<input type="number" min="1900" max="9998" required value={goalYear || ''} onChange={(e) => setGoalYear(Number(e.target.value))} /></label>
+          {group && <label>Writing for<select id="goal-author" name="authorId" value={author} required onChange={(e) => setAuthor(e.target.value)}>{authors.map((member) => <option key={member.id} value={member.id}>{member.name}</option>)}</select></label>}
+          <label>Year<input id="goal-year" name="year" type="number" min="1900" max="9998" required value={goalYear || ''} onChange={(e) => setGoalYear(Number(e.target.value))} /></label>
         </div>
       </>}
       {quick
-        ? <label>Write on paper <span className="field-hint">One goal per line, with or without bullets. Write in any language.</span><textarea className="ruled-input" rows={5} value={list} onChange={(e) => setList(e.target.value)} placeholder={'• Visit a new city\n• Fazer uma trilha com amigos\n• Learn to make fresh pasta'} /></label>
-        : <><label>Goal<input value={title} onChange={(e) => setTitle(e.target.value)} maxLength={180} placeholder="Something you want to do…" /></label>
-          <label>Notes <span className="optional">(optional)</span><textarea rows={3} maxLength={2000} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Make it yours…" /></label></>}
-      <label>{quick ? 'Category for this list' : 'Category'}<select value={category} onChange={(e) => setCategory(e.target.value as Category)}>{categories.map((item) => <option key={item}>{item}</option>)}</select></label>
+        ? <label>Write on paper <span className="field-hint">One goal per line, with or without bullets. Write in any language.</span><textarea id="goal-list" name="titles" className="ruled-input" rows={5} value={list} onChange={(e) => { setList(e.target.value); if (quickListEntries(e.target.value).length) setError(''); }} placeholder={'• Visit a new city\n• Fazer uma trilha com amigos\n• Learn to make fresh pasta'} /></label>
+        : <><label>Goal<input id="goal-title" name="title" value={title} onChange={(e) => { setTitle(e.target.value); if (e.target.value.trim()) setError(''); }} maxLength={180} placeholder="Something you want to do…" /></label>
+          <label>Notes <span className="optional">(optional)</span><textarea id="goal-notes" name="notes" rows={3} maxLength={2000} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Make it yours…" /></label></>}
+      <label>{quick ? 'Category for this list' : 'Category'}<select id="goal-category" name="category" value={category} onChange={(e) => setCategory(e.target.value as Category)}>{categories.map((item) => <option key={item}>{item}</option>)}</select></label>
       {error && <p role="alert" className="error">{error}</p>}
       <div className="dialog-actions"><button type="button" className="button outline" onClick={onClose}>Cancel</button><button className="button primary" disabled={saving || !groupId}>{saving ? 'Saving…' : goal ? 'Save changes' : quick ? `Add ${titles.length || ''} goal${titles.length === 1 ? '' : 's'}` : 'Add goal'}</button></div>
     </form>
@@ -68,7 +72,7 @@ export function GroupForm({ group, state, active, mutate, onClose, onCreated }: 
 }) {
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
-  const [emoji, setEmoji] = useState('');
+  const [emoji, setEmoji] = useState('friends');
   const [memberId, setMemberId] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -91,13 +95,55 @@ export function GroupForm({ group, state, active, mutate, onClose, onCreated }: 
 
   return <Dialog title={group ? 'Add a friend' : 'Start a friend group'} onClose={onClose}>
     <form onSubmit={submit}>
-      {group && available.length > 0 && <label>Choose a friend<select value={memberId} onChange={(e) => setMemberId(e.target.value)}>
+      {group && available.length > 0 && <label>Choose a friend<select id="member-id" name="memberId" value={memberId} onChange={(e) => setMemberId(e.target.value)}>
         <option value="">Create a new friend</option>{available.map((member) => <option key={member.id} value={member.id}>{member.name}</option>)}</select></label>}
-      {!memberId && <label>{group ? 'Name' : 'Group name'}<input value={name} onChange={(e) => setName(e.target.value)} required maxLength={group ? 60 : 80} placeholder={group ? 'Your friend’s name' : 'Weekend Coffee Club'} /></label>}
-      {!group && <><label>Group emoji <span className="optional">(optional)</span><input value={emoji} onChange={(e) => setEmoji(e.target.value)} placeholder="☕" maxLength={16} /></label>
-        <label>Description <span className="optional">(optional)</span><textarea value={description} onChange={(e) => setDescription(e.target.value)} rows={3} maxLength={400} /></label></>}
+      {!memberId && <label>{group ? 'Name' : 'Group name'}<input id="group-name" name="name" value={name} onChange={(e) => setName(e.target.value)} required maxLength={group ? 60 : 80} placeholder={group ? 'Your friend’s name' : 'Weekend Coffee Club'} /></label>}
+      {!group && <><fieldset><legend>Group icon</legend><div className="icon-options">{groupIconOptions.map((icon) => <button key={icon} type="button" title={icon} aria-label={`${icon} icon`} aria-pressed={emoji === icon} onClick={() => setEmoji(icon)}><GroupIcon icon={icon} /></button>)}</div></fieldset>
+        <label>Description <span className="optional">(optional)</span><textarea id="group-description" name="description" value={description} onChange={(e) => setDescription(e.target.value)} rows={3} maxLength={400} /></label></>}
       {error && <p role="alert" className="error">{error}</p>}
       <div className="dialog-actions"><button type="button" className="button outline" onClick={onClose}>Cancel</button><button className="button primary" disabled={saving}>{saving ? 'Saving…' : group ? 'Add friend' : 'Create group'}</button></div>
     </form>
+  </Dialog>;
+}
+
+export function ManageGroup({ group, state, mutate, onClose, onDeleted }: {
+  group: Group; state: State; mutate: Mutation; onClose: () => void; onDeleted: () => void;
+}) {
+  const [name, setName] = useState(group.name);
+  const [confirm, setConfirm] = useState<{ label: string; member?: string }>();
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  const path = `/groups/${group.id}`;
+  const members = state.members.filter((member) => group.memberIds.includes(member.id));
+  async function save(e: FormEvent) {
+    e.preventDefault();
+    setSaving(true);
+    setError('');
+    try { await mutate(path, 'PATCH', { name }); onClose(); }
+    catch (err) { setError((err as Error).message); }
+    finally { setSaving(false); }
+  }
+  async function remove() {
+    if (!confirm) return;
+    setSaving(true);
+    setError('');
+    try {
+      await mutate(confirm.member ? `${path}/members/${confirm.member}` : path, 'DELETE');
+      if (confirm.member) setConfirm(undefined);
+      else { onDeleted(); onClose(); }
+    } catch (err) { setError((err as Error).message); }
+    finally { setSaving(false); }
+  }
+  return <Dialog title={confirm ? (confirm.member ? 'Remove this member?' : 'Delete this group?') : 'Manage group'} onClose={onClose}>
+    {confirm ? <>
+      <p>{confirm.member ? `${confirm.label} and their goals will be removed from this group only.` : `“${confirm.label}” and all its goals will be permanently deleted.`}</p>
+      <div className="dialog-actions"><button className="button outline" disabled={saving} onClick={() => { setConfirm(undefined); setError(''); }}>Cancel</button><button className="button primary" disabled={saving} onClick={() => void remove()}>{confirm.member ? 'Remove member' : 'Delete group'}</button></div>
+    </> : <>
+      <form onSubmit={save}><label>Group name<input id="manage-group-name" name="name" value={name} maxLength={80} required onChange={(e) => setName(e.target.value)} /></label>
+        <button className="button outline" disabled={saving || name.trim() === group.name}>Save name</button></form>
+      <div className="manage-members"><h3>Members</h3>{members.map((member) => <div key={member.id}><span>{member.name}</span><button className="button outline small" aria-label={`Remove ${member.name}`} disabled={saving || members.length === 1} onClick={() => setConfirm({ label: member.name, member: member.id })}><UserMinus size={16} /> Remove</button></div>)}</div>
+      <button className="button outline danger" disabled={saving} onClick={() => setConfirm({ label: group.name })}><Trash2 size={16} /> Delete group</button>
+    </>}
+    {error && <p role="alert" className="error">{error}</p>}
   </Dialog>;
 }

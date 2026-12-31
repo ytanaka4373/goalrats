@@ -1,6 +1,23 @@
-import { useEffect, useRef, type ReactNode } from 'react';
-import { Check, ChevronDown, Clock3, Circle, RotateCcw, X } from 'lucide-react';
-import { statuses, type Member, type Status } from './model';
+import { useEffect, useId, useRef, type ReactNode } from 'react';
+import { Check, ChevronDown, Clock3, Circle, Flame, GraduationCap, Heart, Orbit, PartyPopper, RotateCcw, Route, TowerControl, Users, X } from 'lucide-react';
+import { cheers, statuses, type Cheer, type Goal, type Member, type Status } from './model';
+
+const groupIcons = { college: GraduationCap, runners: Route, tokyo: TowerControl, friends: Users, orbit: Orbit };
+export const groupIconOptions = Object.keys(groupIcons);
+
+export function GroupIcon({ icon, size = 19 }: { icon: string; size?: number }) {
+  const key = ({ '🎓': 'college', '🏃': 'runners', '🗼': 'tokyo' } as Record<string, string>)[icon] ?? icon;
+  const Icon = Object.hasOwn(groupIcons, key) ? groupIcons[key as keyof typeof groupIcons] : groupIcons.friends;
+  return <Icon aria-hidden="true" size={size} />;
+}
+
+export function Reactions({ goal, disabled, onReaction }: { goal: Goal; disabled: boolean; onReaction: (emoji: Cheer) => void }) {
+  const icons = { '🎉': [PartyPopper, 'Celebrate'], '🔥': [Flame, 'Fire'], '❤️': [Heart, 'Love'] } as const;
+  return <div className="reactions" aria-label="Cheer for this goal">{cheers.map((emoji) => {
+    const [Icon, label] = icons[emoji];
+    return <button type="button" key={emoji} disabled={disabled} aria-label={`${label}: cheer for ${goal.title} (${goal.reactions[emoji]})`} onClick={() => onReaction(emoji)}><Icon size={15} />{goal.reactions[emoji] > 0 && <span>{goal.reactions[emoji]}</span>}</button>;
+  })}</div>;
+}
 
 export function Avatar({ member }: { member: Member }) {
   return <span className="avatar" style={{ background: member.avatarColor }} title={member.name}>{member.initials}</span>;
@@ -11,12 +28,20 @@ export function AvatarStack({ members }: { members: Member[] }) {
 }
 
 export function StatusSelect({ status, title, disabled, onChange }: { status: Status; title: string; disabled: boolean; onChange: (value: Status) => void }) {
+  const id = useId();
   const Icon = { not_started: Circle, in_progress: Clock3, achieved: Check, rolled_over: RotateCcw }[status];
   return <label className={`status-pill ${status}`}><Icon size={13} /><span>{statuses[status]}</span><ChevronDown size={12} />
-    <select aria-label={`Status for ${title}`} value={status} disabled={disabled} onChange={(e) => onChange(e.target.value as Status)}>
+    <select id={id} name="goal-status" aria-label={`Status for ${title}`} value={status} disabled={disabled} onChange={(e) => onChange(e.target.value as Status)}>
       {Object.entries(statuses).map(([key, value]) => <option key={key} value={key}>{value}</option>)}
     </select>
   </label>;
+}
+
+export function RolloverDialog({ onChoose, onClose, saving }: { onChoose: (decision: 'keep' | 'remove') => void; onClose: () => void; saving: boolean }) {
+  return <Dialog title="Keep the next-year copy?" onClose={onClose}>
+    <p>Rolling this goal over created a copy for the next year. You can keep it as a separate goal, or remove it and any changes made to it.</p>
+    <div className="dialog-actions"><button className="button outline" disabled={saving} onClick={() => onChoose('keep')}>Keep copy</button><button className="button primary" disabled={saving} onClick={() => onChoose('remove')}>Remove copy</button></div>
+  </Dialog>;
 }
 
 export function Dialog({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {

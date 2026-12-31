@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { createApp } from '../server/index.mjs';
-import { parseQuickList } from '../src/quick-list.mjs';
+import { parseQuickList, quickListEntries } from '../src/quick-list.mjs';
 
 async function setup(t) {
   const dir = await mkdtemp(join(tmpdir(), 'wishbook-test-'));
@@ -30,6 +30,9 @@ test('Quick List keeps Unicode goals and removes pasted bullets, numbering and b
     'Fazer uma trilha', '美術館へ行く', 'Bake bread', 'Without a bullet',
   ]);
   assert.deepEqual(parseQuickList(' \n \t\n • '), []);
+  assert.deepEqual(quickListEntries('3.Run a 5K\n\n4)Try 3.5 miles\n3.5 miles'), [
+    { line: 1, title: 'Run a 5K' }, { line: 3, title: 'Try 3.5 miles' }, { line: 4, title: '3.5 miles' },
+  ]);
 });
 
 test('Bulk creation is atomic, validates empty or invalid input, and persists UTF-8 goals', async (t) => {
@@ -70,13 +73,32 @@ test('A goal status, memory, reaction, and edit persist; rollover copies once', 
   assert.equal(reacted.goals.find((goal) => goal.id === 'seed-2').reactions['🎉'], original.reactions['🎉'] + 1);
   const [reactionError] = await call('/goals/seed-2/reactions', 'POST', { emoji: 'nope' });
   assert.equal(reactionError, 400);
-  const [, updated] = await call('/goals/seed-2', 'PATCH', { status: 'achieved', title: 'Run a half marathon', notes: '', category: 'Health' });
+  const [, updated] = await call('/goals/seed-2', 'PATCH', { status: 'achieved', title: 'Run a half marathon', notes: '', category: 'Health', undoRollover: 'keep' });
   assert.equal(updated.goals.find((goal) => goal.id === 'seed-2').title, 'Run a half marathon');
   const [, rolled] = await call('/goals/seed-2', 'PATCH', { status: 'rolled_over' });
   assert.equal(rolled.goals.length, result.goals.length);
   const [, deleted] = await call('/goals/seed-2', 'DELETE');
   assert.equal(deleted.goals.some((goal) => goal.id === 'seed-2'), false);
   assert.equal((await call('/goals/seed-2', 'PATCH', { status: 'achieved' }))[0], 404);
+});
+
+test('Undoing a rollover requires a choice, and removal allows a fresh rollover without duplicates', async (t) => {
+  const { call } = await setup(t);
+  const path = '/goals/seed-2';
+  const [, first] = await call(path, 'PATCH', { status: 'rolled_over' });
+  const copyId = first.goals.find((goal) => goal.id === 'seed-2').rolloverId;
+  assert.equal((await call(path, 'PATCH', { status: 'not_started' }))[0], 409);
+  assert.equal((await call('/state'))[1].goals.length, first.goals.length);
+  const [, undone] = await call(path, 'PATCH', { status: 'not_started', undoRollover: 'remove' });
+  assert.equal(undone.goals.find((goal) => goal.id === 'seed-2').status, 'not_started');
+  assert.equal(undone.goals.find((goal) => goal.id === 'seed-2').rolloverId, undefined);
+  assert.equal(undone.goals.some((goal) => goal.id === copyId), false);
+  const [, rolled] = await call(path, 'PATCH', { status: 'rolled_over' });
+  const newId = rolled.goals.find((goal) => goal.id === 'seed-2').rolloverId;
+  assert.notEqual(newId, copyId);
+  assert.equal(rolled.goals.find((goal) => goal.id === newId).year, 2027);
+  await call(`/goals/${newId}`, 'DELETE');
+  assert.equal((await call(path, 'PATCH', { status: 'not_started' }))[0], 200);
 });
 
 test('Friend groups can start with one member and add new or existing friends', async (t) => {
@@ -95,4 +117,27 @@ test('Friend groups can start with one member and add new or existing friends', 
   assert.equal(added.members.at(-1).initials, 'AS');
   assert.deepEqual(added.groups.at(-1).memberIds, ['yuki', 'maya', added.members.at(-1).id]);
   assert.equal((await call(`/groups/missing/members`, 'POST', { name: 'Jim' }))[0], 404);
+});
+
+test('Group management validates renames and removes only goals belonging to the removed member or deleted group', async (t) => {
+  const { call } = await setup(t);
+  const [, initial] = await call('/state');
+  assert.equal((await call('/groups/college', 'PATCH', { name: ' ' }))[0], 400);
+  assert.equal((await call('/groups/missing', 'PATCH', { name: 'New' }))[0], 404);
+  const [renamedStatus, renamed] = await call('/groups/college', 'PATCH', { name: ' Classmates ' });
+  assert.equal(renamedStatus, 200);
+  assert.equal(renamed.groups.find((group) => group.id === 'college').name, 'Classmates');
+  const [removedStatus, removed] = await call('/groups/college/members/yuki', 'DELETE');
+  assert.equal(removedStatus, 200);
+  assert.equal(removed.groups.find((group) => group.id === 'college').memberIds.includes('yuki'), false);
+  assert.deepEqual(removed.members, initial.members);
+  assert.deepEqual(removed.goals, initial.goals.filter((goal) => goal.groupId !== 'college' || goal.authorId !== 'yuki'));
+  assert.equal((await call('/groups/college/members/yuki', 'DELETE'))[0], 404);
+  const [deletedStatus, deleted] = await call('/groups/college', 'DELETE');
+  assert.equal(deletedStatus, 200);
+  assert.equal(deleted.groups.some((group) => group.id === 'college'), false);
+  assert.deepEqual(deleted.goals, initial.goals.filter((goal) => goal.groupId !== 'college'));
+  assert.equal((await call('/groups/college', 'DELETE'))[0], 404);
+  const [, created] = await call('/groups', 'POST', { name: 'Solo', memberId: 'yuki' });
+  assert.equal((await call(`/groups/${created.groups.at(-1).id}/members/yuki`, 'DELETE'))[0], 400);
 });
