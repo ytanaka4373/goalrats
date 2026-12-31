@@ -10,7 +10,8 @@ export type Category = typeof categories[number];
 export type Status = keyof typeof statuses;
 export type Cheer = typeof cheers[number];
 export type Member = { id: string; name: string; avatarColor: string; initials: string };
-export type Group = { id: string; name: string; emoji: string; color: string; description: string; memberIds: string[]; createdAt: string };
+export type Visibility = 'private' | 'public';
+export type Group = { id: string; name: string; emoji: string; color: string; description: string; memberIds: string[]; createdAt: string; visibility: Visibility };
 export type Goal = {
   id: string; groupId: string; authorId: string; year: number; title: string; notes: string;
   category: Category; status: Status; reactions: Record<Cheer, number>;

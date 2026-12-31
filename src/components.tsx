@@ -1,14 +1,19 @@
 import { useEffect, useId, useRef, type ReactNode } from 'react';
-import { Check, ChevronDown, Clock3, Circle, Flame, GraduationCap, Heart, Orbit, PartyPopper, RotateCcw, Route, TowerControl, Users, X } from 'lucide-react';
-import { cheers, statuses, type Cheer, type Goal, type Member, type Status } from './model';
+import { BookOpen, Check, ChevronDown, Clock3, Circle, Flame, Globe, GraduationCap, Heart, Lock, Orbit, PartyPopper, RotateCcw, Route, TowerControl, Users, Wrench, X } from 'lucide-react';
+import { cheers, statuses, type Cheer, type Goal, type Member, type Status, type Visibility } from './model';
 
-const groupIcons = { college: GraduationCap, runners: Route, tokyo: TowerControl, friends: Users, orbit: Orbit };
+const groupIcons = { college: GraduationCap, runners: Route, tokyo: TowerControl, friends: Users, orbit: Orbit, books: BookOpen, tools: Wrench };
 export const groupIconOptions = Object.keys(groupIcons);
 
 export function GroupIcon({ icon, size = 19 }: { icon: string; size?: number }) {
   const key = ({ '🎓': 'college', '🏃': 'runners', '🗼': 'tokyo' } as Record<string, string>)[icon] ?? icon;
   const Icon = Object.hasOwn(groupIcons, key) ? groupIcons[key as keyof typeof groupIcons] : groupIcons.friends;
   return <Icon aria-hidden="true" size={size} />;
+}
+
+export function VisibilityBadge({ visibility }: { visibility: Visibility }) {
+  const Icon = visibility === 'public' ? Globe : Lock;
+  return <span className="visibility-badge"><Icon size={14} aria-hidden="true" /> {visibility === 'public' ? 'Public' : 'Private'}</span>;
 }
 
 export function Reactions({ item, kind = 'goal', disabled, onReaction }: { item: Pick<Goal, 'title' | 'reactions'>; kind?: 'goal' | 'check-in'; disabled: boolean; onReaction: (emoji: Cheer) => void }) {

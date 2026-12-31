@@ -24,27 +24,28 @@ export function yearFor(location: string, available: number[] = []) {
 
 export function readView(): View {
   const query = new URLSearchParams(window.location.search);
-  const explicit = ['group', 'as', 'year', 'tab'].some((part) => query.has(part));
+  const explicit = ['view', 'group', 'as', 'year', 'tab'].some((part) => query.has(part));
   const source = explicit ? query : new URLSearchParams(read(key) ?? '');
-  const location = source.get('group') || defaults.location;
+  const location = source.get('view') === 'feed' ? 'feed' : source.get('group') || defaults.location;
   const tab = source.get('tab');
   return { location, active: source.get('as') || defaults.active, year: parseYear(source.get('year'), location) ?? defaults.year,
-    tab: location !== 'home' && (tab === 'checkins' || tab === 'leaderboard') ? tab : 'goals' };
+    tab: location !== 'home' && location !== 'feed' && (tab === 'checkins' || tab === 'leaderboard') ? tab : 'goals' };
 }
 
 function viewParams(view: View) {
   const saved = new URLSearchParams();
-  saved.set('group', view.location);
+  if (view.location === 'feed') saved.set('view', 'feed');
+  else saved.set('group', view.location);
   saved.set('as', view.active);
   saved.set('year', view.year === 0 ? 'all' : String(view.year));
-  if (view.location !== 'home') saved.set('tab', view.tab);
+  if (view.location !== 'home' && view.location !== 'feed') saved.set('tab', view.tab);
   return saved;
 }
 
 export function viewUrl(view: View) {
   const url = new URL(window.location.href);
   const saved = viewParams(view);
-  if (!saved.has('tab')) url.searchParams.delete('tab');
+  for (const key of ['view', 'group', 'tab']) if (!saved.has(key)) url.searchParams.delete(key);
   saved.forEach((value, key) => url.searchParams.set(key, value));
   return url;
 }

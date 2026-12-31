@@ -27,10 +27,12 @@ export function removeCheckinPhoto(uploads, photoUrl) {
   catch (error) { console.error('Could not delete a check-in photo:', error.message); }
 }
 
-export function mountCheckins(app, { uploads, getState, commit, reject, clean, clock, emptyReactions }) {
+export function mountCheckins(app, { uploads, getState, commit, reject, clean, clock, emptyReactions, canView }) {
   app.post('/api/checkins', (req, res) => {
     const state = getState();
-    const { groupId, authorId, goalId, title, notes, photo } = req.body ?? {};
+    const { groupId, goalId, title, notes, photo } = req.body ?? {};
+    const authorId = res.locals.actor;
+    if (req.body?.authorId && req.body.authorId !== authorId) return reject(res, 'Use your active member to post.', 403);
     if (!state.groups.find((group) => group.id === groupId)?.memberIds.includes(authorId)) return reject(res, 'Choose a group you belong to.');
     if (!clean(title) || clean(title).length > 160 || clean(notes).length > 2000) return reject(res, 'Enter a title up to 160 characters and a caption up to 2,000 characters.');
     if (goalId && !state.goals.some((goal) => goal.id === goalId && goal.groupId === groupId && goal.authorId === authorId)) return reject(res, 'Choose one of your goals in this group.');
@@ -53,8 +55,10 @@ export function mountCheckins(app, { uploads, getState, commit, reject, clean, c
     const state = getState();
     const checkin = state.checkins.find(({ id }) => id === req.params.id);
     if (!checkin) return reject(res, 'Check-in not found.', 404);
-    const authorId = req.body?.authorId;
-    if (!state.groups.find((group) => group.id === checkin.groupId)?.memberIds.includes(authorId)) return reject(res, 'Only group members can do that.', 403);
+    const authorId = res.locals.actor;
+    const group = state.groups.find((group) => group.id === checkin.groupId);
+    if (!canView(group, authorId)) return reject(res, 'Check-in not found.', 404);
+    if ((req.body?.authorId && req.body.authorId !== authorId) || !group.memberIds.includes(authorId)) return reject(res, 'Only group members can do that.', 403);
     update(req, res, state, checkin, authorId);
   };
   const replace = (state, checkin, next) => ({ ...state, checkins: state.checkins.map((item) => item === checkin ? next : item) });
@@ -75,7 +79,14 @@ export function mountCheckins(app, { uploads, getState, commit, reject, clean, c
     commit({ ...state, checkins: state.checkins.filter((item) => item !== checkin) }, res);
   }));
 
-  app.use('/uploads', express.static(uploads, {
+  app.use('/uploads', (req, res, next) => {
+    const state = getState();
+    const item = state.checkins.find((checkin) => checkin.photoUrl === `/uploads${req.path}`);
+    if (!item || !canView(state.groups.find((group) => group.id === item.groupId), res.locals.actor)) return res.sendStatus(404);
+    res.setHeader('Cache-Control', 'no-store');
+    next();
+  }, express.static(uploads, {
+    cacheControl: false,
     index: false,
     setHeaders(res) {
       res.setHeader('X-Content-Type-Options', 'nosniff');

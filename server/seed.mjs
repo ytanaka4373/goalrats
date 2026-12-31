@@ -6,9 +6,11 @@ const members = [
 
 const createdAt = '2026-01-01T12:00:00.000Z';
 const groups = [
-  { id: 'college', name: 'College Crew', emoji: '🎓', color: '#f0e0d3', description: 'Still making plans after all these years.', memberIds: ['yuki', 'maya', 'lucas', 'priya'], createdAt },
-  { id: 'runners', name: 'Sunday Runners', emoji: '🏃', color: '#e5eadb', description: 'Easy miles, good coffee, and a few big finish lines.', memberIds: ['yuki', 'kenji', 'sofia'], createdAt },
-  { id: 'tokyo', name: 'Tokyo Trip Squad', emoji: '🗼', color: '#f0e0de', description: 'From the group chat to the other side of the world.', memberIds: ['yuki', 'mateo', 'hana', 'chloe'], createdAt },
+  { id: 'college', name: 'College Crew', emoji: '🎓', visibility: 'private', color: '#f0e0d3', description: 'Still making plans after all these years.', memberIds: ['yuki', 'maya', 'lucas', 'priya'], createdAt },
+  { id: 'runners', name: 'Sunday Runners', emoji: '🏃', visibility: 'public', color: '#e5eadb', description: 'Easy miles, good coffee, and a few big finish lines.', memberIds: ['yuki', 'kenji', 'sofia'], createdAt },
+  { id: 'tokyo', name: 'Tokyo Trip Squad', emoji: '🗼', visibility: 'public', color: '#f0e0de', description: 'From the group chat to the other side of the world.', memberIds: ['yuki', 'mateo', 'hana', 'chloe'], createdAt },
+  { id: 'book-club', name: '2026 Book Club', emoji: 'books', visibility: 'public', color: '#eee0cb', description: 'One chapter at a time, with good company and better book recommendations.', memberIds: ['maya', 'priya', 'chloe'], createdAt },
+  { id: 'builders', name: 'Side Project Builders', emoji: 'tools', visibility: 'public', color: '#e1e4d6', description: 'Make the things we keep talking about, one small release at a time.', memberIds: ['lucas', 'kenji', 'mateo'], createdAt },
 ];
 
 const examples = [
@@ -40,6 +42,12 @@ const examples = [
   ['tokyo', 'mateo', 2027, 'Learn to make ramen at home', '', 'Fun', 'not_started'],
   ['tokyo', 'hana', 2027, 'Send postcards from Japan', '', 'Relationships', 'not_started'],
   ['tokyo', 'chloe', 2027, 'Take a day trip to Kamakura', '', 'Travel', 'not_started'],
+  ['book-club', 'maya', 2026, 'Read six books by local authors', 'Start with the independent bookshop shelf.', 'Fun', 'in_progress'],
+  ['book-club', 'priya', 2026, 'Host our first book swap', '', 'Relationships', 'achieved'],
+  ['book-club', 'chloe', 2026, 'Keep a reading journal', '', 'Creative', 'in_progress'],
+  ['builders', 'lucas', 2026, 'Launch my recipe notebook', 'Start with six bread recipes.', 'Creative', 'in_progress'],
+  ['builders', 'kenji', 2026, 'Publish a trail map prototype', '', 'Career', 'achieved'],
+  ['builders', 'mateo', 2026, 'Share a first public demo', '', 'Creative', 'in_progress'],
 ];
 
 const checkinExamples = [
@@ -61,6 +69,12 @@ const checkinExamples = [
   ['tokyo', 'hana', 0, 'seed-16', 'Added a kissaten to the café map', 'It opens at 8 and apparently makes incredible toast.', [3, 0, 4], ['yuki', 'Toast is now officially on the itinerary.']],
   ['tokyo', 'hana', 1, 'seed-16', 'Sorted cafés by neighborhood', '', [1, 0, 2]],
   ['tokyo', 'chloe', 3, 'seed-17', 'Tested a secondhand film camera', 'The light meter works. Time for a roll of film.', [2, 2, 2]],
+  ['book-club', 'maya', 0, 'seed-29', 'Picked the first local read', 'The bookseller handed me a signed copy.', [3, 0, 2], ['priya', 'I’ll reserve a copy too.']],
+  ['book-club', 'priya', 1, 'seed-30', 'Swapped our first stack of books', 'Six books found a new home over coffee.', [4, 1, 3], ['chloe', 'Already halfway through mine!']],
+  ['book-club', 'chloe', 2, 'seed-31', 'Filled the first journal page', 'A quote, a question, and a tiny sketch.', [1, 1, 2]],
+  ['builders', 'lucas', 0, 'seed-32', 'Built the recipe card layout', 'The starter gets its own little notes field.', [2, 1, 3], ['mateo', 'This is exactly what my flour-covered phone needs.']],
+  ['builders', 'kenji', 1, 'seed-33', 'Shared the first trail map', 'Friends can find the trailhead without texting me now.', [3, 2, 2], ['lucas', 'Taking it out this weekend.']],
+  ['builders', 'mateo', 2, 'seed-34', 'Recorded a 60-second demo', 'Three takes, then I hit send.', [1, 3, 1]],
 ];
 
 export function seedCheckins(state, now = Date.now()) {
@@ -85,5 +99,21 @@ export function seed() {
       reactions: { '🎉': party, '🔥': fire, '❤️': heart }, createdAt, updatedAt: createdAt,
     })),
   };
-  return { ...state, checkins: seedCheckins(state) };
+  return { ...state, checkins: seedCheckins(state), discoverySeeded: true };
+}
+
+export function migrateDiscovery(state) {
+  if (state.discoverySeeded && Array.isArray(state.checkins) && state.groups.every((group) => ['public', 'private'].includes(group.visibility))) return state;
+  const demo = seed();
+  const existing = state.groups.map((group) => ({ ...group,
+    visibility: group.visibility === 'public' ? 'public' : 'private',
+  }));
+  const extra = (state.discoverySeeded ? [] : groups.slice(3)).filter((group) => !existing.some((item) => item.id === group.id))
+    .map((group) => ({ ...group, memberIds: group.memberIds.filter((id) => state.members.some((member) => member.id === id)) }))
+    .filter((group) => group.memberIds.length);
+  const extraIds = new Set(extra.map((group) => group.id));
+  const goals = [...state.goals, ...demo.goals.filter((goal) => extraIds.has(goal.groupId) && extra.find((group) => group.id === goal.groupId).memberIds.includes(goal.authorId))];
+  const next = { ...state, groups: [...existing, ...extra], goals, discoverySeeded: true };
+  const checkins = seedCheckins(next);
+  return { ...next, checkins: Array.isArray(state.checkins) ? [...state.checkins, ...checkins.filter((item) => extraIds.has(item.groupId))] : checkins };
 }

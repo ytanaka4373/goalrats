@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { List, PencilLine, Trash2, UserMinus } from 'lucide-react';
 import { Dialog, GroupIcon, groupIconOptions } from './components';
-import { categories, type Category, type Goal, type Group, type Mutation, type State } from './model';
+import { categories, type Category, type Goal, type Group, type Mutation, type State, type Visibility } from './model';
 import { quickListEntries } from './quick-list.mjs';
 
 export function GoalForm({ state, active, group, goal, year, mutate, onSaved, onClose }: {
@@ -73,6 +73,7 @@ export function GroupForm({ group, state, active, mutate, onClose, onCreated }: 
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [emoji, setEmoji] = useState('friends');
+  const [visibility, setVisibility] = useState<Visibility>('private');
   const [memberId, setMemberId] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -85,7 +86,7 @@ export function GroupForm({ group, state, active, mutate, onClose, onCreated }: 
     try {
       if (group) await mutate(`/groups/${group.id}/members`, 'POST', memberId ? { memberId } : { name });
       else {
-        const result = await mutate('/groups', 'POST', { memberId: active, name, description, emoji });
+        const result = await mutate('/groups', 'POST', { memberId: active, name, description, emoji, visibility });
         onCreated(result.groups[result.groups.length - 1].id);
       }
       onClose();
@@ -99,18 +100,27 @@ export function GroupForm({ group, state, active, mutate, onClose, onCreated }: 
         <option value="">Create a new friend</option>{available.map((member) => <option key={member.id} value={member.id}>{member.name}</option>)}</select></label>}
       {!memberId && <label>{group ? 'Name' : 'Group name'}<input id="group-name" name="name" value={name} onChange={(e) => setName(e.target.value)} required maxLength={group ? 60 : 80} placeholder={group ? 'Your friend’s name' : 'Weekend Coffee Club'} /></label>}
       {!group && <><fieldset><legend>Group icon</legend><div className="icon-options">{groupIconOptions.map((icon) => <button key={icon} type="button" title={icon} aria-label={`${icon} icon`} aria-pressed={emoji === icon} onClick={() => setEmoji(icon)}><GroupIcon icon={icon} /></button>)}</div></fieldset>
-        <label>Description <span className="optional">(optional)</span><textarea id="group-description" name="description" value={description} onChange={(e) => setDescription(e.target.value)} rows={3} maxLength={400} /></label></>}
+        <label>Description <span className="optional">(optional)</span><textarea id="group-description" name="description" value={description} onChange={(e) => setDescription(e.target.value)} rows={3} maxLength={400} /></label>
+        <VisibilityField value={visibility} onChange={setVisibility} /></>}
       {error && <p role="alert" className="error">{error}</p>}
       <div className="dialog-actions"><button type="button" className="button outline" onClick={onClose}>Cancel</button><button className="button primary" disabled={saving}>{saving ? 'Saving…' : group ? 'Add friend' : 'Create group'}</button></div>
     </form>
   </Dialog>;
 }
 
-export function ManageGroup({ group, state, mutate, onClose, onDeleted }: {
-  group: Group; state: State; mutate: Mutation; onClose: () => void; onDeleted: () => void;
+function VisibilityField({ value, onChange }: { value: Visibility; onChange: (value: Visibility) => void }) {
+  return <label>Visibility<select id="group-visibility" name="visibility" value={value} onChange={(e) => onChange(e.target.value as Visibility)}>
+    <option value="private">Private — invited members only</option>
+    <option value="public">Public — anyone can browse and join</option>
+  </select></label>;
+}
+
+export function ManageGroup({ group, state, active, mutate, onClose, onDeleted }: {
+  group: Group; state: State; active: string; mutate: Mutation; onClose: () => void; onDeleted: () => void;
 }) {
   const [name, setName] = useState(group.name);
-  const [confirm, setConfirm] = useState<{ label: string; member?: string }>();
+  const [visibility, setVisibility] = useState(group.visibility);
+  const [confirm, setConfirm] = useState<{ label: string; member?: string; leave?: boolean }>();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const path = `/groups/${group.id}`;
@@ -119,7 +129,7 @@ export function ManageGroup({ group, state, mutate, onClose, onDeleted }: {
     e.preventDefault();
     setSaving(true);
     setError('');
-    try { await mutate(path, 'PATCH', { name }); onClose(); }
+    try { await mutate(path, 'PATCH', { name, visibility }); onClose(); }
     catch (err) { setError((err as Error).message); }
     finally { setSaving(false); }
   }
@@ -128,21 +138,24 @@ export function ManageGroup({ group, state, mutate, onClose, onDeleted }: {
     setSaving(true);
     setError('');
     try {
-      await mutate(confirm.member ? `${path}/members/${confirm.member}` : path, 'DELETE');
-      if (confirm.member) setConfirm(undefined);
+      if (confirm.leave) await mutate(`${path}/leave`, 'POST', { memberId: active });
+      else await mutate(confirm.member ? `${path}/members/${confirm.member}` : path, 'DELETE');
+      if (confirm.member && confirm.member !== active) setConfirm(undefined);
       else { onDeleted(); onClose(); }
     } catch (err) { setError((err as Error).message); }
     finally { setSaving(false); }
   }
-  return <Dialog title={confirm ? (confirm.member ? 'Remove this member?' : 'Delete this group?') : 'Manage group'} onClose={onClose}>
+  return <Dialog title={confirm ? (confirm.leave ? 'Leave this group?' : confirm.member ? 'Remove this member?' : 'Delete this group?') : 'Manage group'} onClose={onClose}>
     {confirm ? <>
-      <p>{confirm.member ? `${confirm.label} and their goals, check-ins, photos, and comments will be removed from this group only.` : `“${confirm.label}” and all its goals, check-ins, photos, and comments will be permanently deleted.`}</p>
-      <div className="dialog-actions"><button className="button outline" disabled={saving} onClick={() => { setConfirm(undefined); setError(''); }}>Cancel</button><button className="button primary" disabled={saving} onClick={() => void remove()}>{confirm.member ? 'Remove member' : 'Delete group'}</button></div>
+      <p>{confirm.leave ? 'Your goals, check-ins, photos, and comments will be removed from this group.' : confirm.member ? `${confirm.label} and their goals, check-ins, photos, and comments will be removed from this group only.` : `“${confirm.label}” and all its goals, check-ins, photos, and comments will be permanently deleted.`}</p>
+      <div className="dialog-actions"><button className="button outline" disabled={saving} onClick={() => { setConfirm(undefined); setError(''); }}>Cancel</button><button className="button primary" disabled={saving} onClick={() => void remove()}>{confirm.leave ? 'Leave group' : confirm.member ? 'Remove member' : 'Delete group'}</button></div>
     </> : <>
       <form onSubmit={save}><label>Group name<input id="manage-group-name" name="name" value={name} maxLength={80} required onChange={(e) => setName(e.target.value)} /></label>
-        <button className="button outline" disabled={saving || name.trim() === group.name}>Save name</button></form>
+        <VisibilityField value={visibility} onChange={setVisibility} />
+        <button className="button outline" disabled={saving || (name.trim() === group.name && visibility === group.visibility)}>Save changes</button></form>
       <div className="manage-members"><h3>Members</h3>{members.map((member) => <div key={member.id}><span>{member.name}</span><button className="button outline small" aria-label={`Remove ${member.name}`} disabled={saving || members.length === 1} onClick={() => setConfirm({ label: member.name, member: member.id })}><UserMinus size={16} /> Remove</button></div>)}</div>
-      <button className="button outline danger" disabled={saving} onClick={() => setConfirm({ label: group.name })}><Trash2 size={16} /> Delete group</button>
+      <div className="dialog-actions"><button className="button outline" disabled={saving || members.length === 1} onClick={() => setConfirm({ label: group.name, member: active, leave: true })}>Leave group</button>
+        <button className="button outline danger" disabled={saving} onClick={() => setConfirm({ label: group.name })}><Trash2 size={16} /> Delete group</button></div>
     </>}
     {error && <p role="alert" className="error">{error}</p>}
   </Dialog>;

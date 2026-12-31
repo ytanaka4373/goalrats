@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { Activity, Check, ChevronDown, Flame, ImagePlus, Medal, MessageCircle, Plus, Send, Target, Trash2, Trophy, Users, X } from 'lucide-react';
 import { activeStreak, rankMembers } from './activity-stats.mjs';
-import { Avatar, Dialog, Reactions } from './components';
+import { Avatar, Dialog, Reactions, VisibilityBadge } from './components';
 import { type Checkin, type Goal, type Group, type Member, type Mutation } from './model';
 
 const maxPhoto = 5 * 1024 * 1024;
@@ -97,16 +97,32 @@ export function ActivitySummary({ checkins }: { checkins: Checkin[] }) {
   </div>;
 }
 
-export function CheckinFeed({ checkins, members, goals, active, mutate, onLog }: {
+type SocialOptions = {
+  groups: Group[];
+  busy: boolean;
+  groupUrl: (group: Group) => string;
+  onGroup: (group: Group) => void;
+  onJoin: (group: Group) => void;
+};
+
+export function CheckinFeed({ checkins, members, goals, active, mutate, onLog, social }: {
   checkins: Checkin[]; members: Member[]; goals: Goal[]; active: string; mutate: Mutation; onLog: () => void;
+  social?: SocialOptions;
 }) {
   const [filter, setFilter] = useState('');
+  const [scope, setScope] = useState('all');
   const [pending, setPending] = useState('');
   const [problem, setProblem] = useState<{ id: string; message: string }>();
   const [remove, setRemove] = useState<Checkin>();
   const lock = useRef(false);
   const canPost = members.some((member) => member.id === active);
-  const entries = checkins.filter((item) => !filter || item.authorId === filter).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  const entries = checkins.filter((item) => {
+    if (!social) return !filter || item.authorId === filter;
+    const group = social.groups.find((group) => group.id === item.groupId);
+    const mine = group?.memberIds.includes(active);
+    const isPublic = group?.visibility === 'public';
+    return scope === 'mine' ? mine : scope === 'public' ? isPublic : mine || isPublic;
+  }).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 
   async function update(id: string, type: '' | '/comments' | '/reactions', body?: object) {
     if (lock.current) return false;
@@ -122,18 +138,25 @@ export function CheckinFeed({ checkins, members, goals, active, mutate, onLog }:
     } finally { lock.current = false; setPending(''); }
   }
 
-  return <section className="activity-page" aria-labelledby="feed-title">
-    <div className="section-heading activity-heading">
+  return <section className="activity-page" aria-label={social ? 'Social check-ins' : undefined} aria-labelledby={social ? undefined : 'feed-title'}>
+    {!social && <><div className="section-heading activity-heading">
       <div><p className="eyebrow"><Activity size={15} /> THE DAILY PAGES</p><h2 id="feed-title">Group check-ins</h2><p>Little steps count. Share yours and cheer on a friend.</p></div>
       <button className="button primary" disabled={!canPost || Boolean(pending)} onClick={() => { setFilter(''); onLog(); }}><Plus size={17} /> Log Check-in</button>
     </div>
     <div className="filters"><label><Users size={16} /><select id="checkin-member" name="member" aria-label="Filter check-ins by member" value={filter} onChange={(e) => setFilter(e.target.value)}><option value="">All members</option>{members.map((member) => <option key={member.id} value={member.id}>{member.name}</option>)}</select><ChevronDown size={13} /></label></div>
-    {!canPost && <p className="activity-hint">Join this group to post check-ins, comments, and cheers.</p>}
+    {!canPost && <p className="activity-hint">Join this group to post check-ins, comments, and cheers.</p>}</>}
+    {social && <div className="feed-filters" role="group" aria-label="Filter social feed">
+      {([['all', 'All'], ['mine', 'My Groups'], ['public', 'Public']] as const).map(([id, label]) =>
+        <button key={id} className="button outline small" aria-pressed={scope === id} onClick={() => setScope(id)}>{label}</button>)}
+    </div>}
     {!entries.length && <div className="empty"><Activity size={28} /><h3>{filter ? 'No check-ins from this friend yet.' : 'No check-ins yet.'}</h3><p>{filter ? 'Try showing all members.' : 'A small win is a good place to start.'}</p>{filter && <button className="button outline" onClick={() => setFilter('')}>Show all members</button>}</div>}
     <div className="feed-list">{entries.map((item) => {
       const member = members.find((person) => person.id === item.authorId);
+      const group = social?.groups.find((group) => item.groupId === group.id);
+      const joined = group ? group.memberIds.includes(active) : canPost;
       return member && <CheckinCard key={item.id} item={item} member={member} members={members} goal={goals.find((goal) => goal.id === item.goalId)}
-        own={item.authorId === active} canPost={canPost} pending={Boolean(pending)} error={problem?.id === item.id && !remove ? problem.message : undefined}
+        active={active} own={item.authorId === active} canPost={joined} pending={Boolean(pending)} error={problem?.id === item.id && !remove ? problem.message : undefined}
+        group={group} social={social}
         onUpdate={(type, body) => update(item.id, type, body)} onRemove={() => { setProblem(undefined); setRemove(item); }} />;
     })}</div>
     {remove && <Dialog title="Delete this check-in?" onClose={() => { if (!pending) setRemove(undefined); }}>
@@ -144,8 +167,9 @@ export function CheckinFeed({ checkins, members, goals, active, mutate, onLog }:
   </section>;
 }
 
-function CheckinCard({ item, member, members, goal, own, canPost, pending, error, onUpdate, onRemove }: {
-  item: Checkin; member: Member; members: Member[]; goal?: Goal; own: boolean; canPost: boolean; pending: boolean; error?: string;
+function CheckinCard({ item, member, members, goal, active, own, canPost, pending, error, group, social, onUpdate, onRemove }: {
+  item: Checkin; member: Member; members: Member[]; goal?: Goal; active: string; own: boolean; canPost: boolean; pending: boolean; error?: string;
+  group?: Group; social?: SocialOptions;
   onUpdate: (type: '/comments' | '/reactions', body: object) => Promise<boolean>; onRemove: () => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -155,10 +179,18 @@ function CheckinCard({ item, member, members, goal, own, canPost, pending, error
     <header className="feed-by"><Avatar member={member} /><div><strong>{member.name}</strong><time dateTime={item.createdAt} title={new Date(item.createdAt).toLocaleString()}>{relativeTime(item.createdAt)}</time></div>
       {own && <button className="icon-button" aria-label={`Delete check-in: ${item.title}`} disabled={pending} onClick={onRemove}><Trash2 size={17} /></button>}
     </header>
+    {group && social && <div className="feed-group-row">
+      <a className="feed-group-pill" href={social.groupUrl(group)} onClick={(e) => {
+        if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+        e.preventDefault();
+        social.onGroup(group);
+      }}>{group.name} <VisibilityBadge visibility={group.visibility} /></a>
+      {!canPost && group.visibility === 'public' && <button className="button outline small" aria-label={`Join ${group.name}`} disabled={social.busy} onClick={() => social.onJoin(group)}>Join</button>}
+    </div>}
     {goal && <span className="checkin-goal-chip"><Target size={13} /> {goal.title}</span>}
     <h3>{item.title}</h3>
     {item.notes && <p className="goal-notes">{item.notes}</p>}
-    {item.photoUrl && <img className="feed-photo" src={item.photoUrl} loading="lazy" alt={`Photo shared for ${item.title}`} />}
+    {item.photoUrl && <img className="feed-photo" src={`${item.photoUrl}?as=${encodeURIComponent(active)}`} loading="lazy" alt={`Photo shared for ${item.title}`} />}
     <div className="feed-actions">
       <Reactions item={item} kind="check-in" disabled={pending || !canPost} onReaction={(emoji) => void onUpdate('/reactions', { emoji })} />
       <button className="button outline small" aria-expanded={open} aria-controls={id} onClick={() => setOpen(!open)}><MessageCircle size={15} /> {item.comments.length} {item.comments.length === 1 ? 'comment' : 'comments'}</button>

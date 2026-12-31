@@ -20,9 +20,10 @@ async function setup(t, existing) {
     await rm(dir, { recursive: true, force: true });
   });
   const url = `http://127.0.0.1:${server.address().port}`;
-  const call = async (path, method = 'GET', body) => {
+  const call = async (path, method = 'GET', body, member = 'yuki') => {
     const response = await fetch(`${url}/api${path}`, {
-      method, ...(body ? { body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' } } : {}),
+      method, headers: { 'X-Wishbook-Member': member, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+      ...(body ? { body: JSON.stringify(body) } : {}),
     });
     return [response.status, await response.json()];
   };
@@ -131,13 +132,13 @@ test('Group management validates renames and removes only goals belonging to the
   const [renamedStatus, renamed] = await call('/groups/college', 'PATCH', { name: ' Classmates ' });
   assert.equal(renamedStatus, 200);
   assert.equal(renamed.groups.find((group) => group.id === 'college').name, 'Classmates');
-  const [removedStatus, removed] = await call('/groups/college/members/yuki', 'DELETE');
+  const [removedStatus, removed] = await call('/groups/college/members/yuki', 'DELETE', undefined, 'maya');
   assert.equal(removedStatus, 200);
   assert.equal(removed.groups.find((group) => group.id === 'college').memberIds.includes('yuki'), false);
   assert.deepEqual(removed.members, initial.members);
   assert.deepEqual(removed.goals, initial.goals.filter((goal) => goal.groupId !== 'college' || goal.authorId !== 'yuki'));
-  assert.equal((await call('/groups/college/members/yuki', 'DELETE'))[0], 404);
-  const [deletedStatus, deleted] = await call('/groups/college', 'DELETE');
+  assert.equal((await call('/groups/college/members/yuki', 'DELETE', undefined, 'maya'))[0], 404);
+  const [deletedStatus, deleted] = await call('/groups/college', 'DELETE', undefined, 'maya');
   assert.equal(deletedStatus, 200);
   assert.equal(deleted.groups.some((group) => group.id === 'college'), false);
   assert.deepEqual(deleted.goals, initial.goals.filter((goal) => goal.groupId !== 'college'));
@@ -148,6 +149,8 @@ test('Group management validates renames and removes only goals belonging to the
 
 test('Legacy notebooks gain example check-ins without replacing their existing goals', async (t) => {
   const { checkins: _checkins, ...legacy } = seed();
+  legacy.groups = legacy.groups.slice(0, 3);
+  legacy.goals = legacy.goals.filter((goal) => legacy.groups.some((group) => group.id === goal.groupId));
   legacy.goals = legacy.goals.slice(1);
   const { call, file } = await setup(t, legacy);
   const [, updated] = await call('/state');
@@ -160,6 +163,79 @@ test('Legacy notebooks gain example check-ins without replacing their existing g
 
 const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jH1sAAAAASUVORK5CYII=';
 
+test('Public groups are discoverable and can be joined and left; private groups cannot be joined', async (t) => {
+  const { call, url } = await setup(t);
+  const [, initial] = await call('/state');
+  assert.equal(initial.groups.find((group) => group.id === 'college').visibility, 'private');
+  assert.equal(initial.groups.find((group) => group.id === 'runners').visibility, 'public');
+  assert.equal(initial.groups.find((group) => group.id === 'tokyo').visibility, 'public');
+  const path = '/groups/book-club';
+  const book = initial.groups.find((group) => group.id === 'book-club');
+  assert.equal(book.visibility, 'public');
+  assert.ok(!book.memberIds.includes('yuki'));
+  const example = initial.checkins.find((item) => item.groupId === book.id);
+  assert.ok(example);
+  assert.equal((await call(`/checkins/${example.id}/comments`, 'POST', { text: 'Hello' }))[0], 403);
+  assert.equal((await call(path + '/join', 'POST'))[0], 400);
+  assert.equal((await call(path + '/join', 'POST', { memberId: 'unknown' }))[0], 400);
+  assert.equal((await call('/groups/college/join', 'POST', { memberId: 'kenji' }, 'kenji'))[0], 403);
+  const [joinedStatus, joined] = await call(path + '/join', 'POST', { memberId: 'yuki' });
+  assert.equal(joinedStatus, 200);
+  assert.ok(joined.groups.find((group) => group.id === book.id).memberIds.includes('yuki'));
+  assert.equal((await call(path + '/join', 'POST', { memberId: 'yuki' }))[0], 409);
+  assert.equal((await call(`/checkins/${example.id}/comments`, 'POST', { text: 'Hello' }))[0], 200);
+  const [, goals] = await call('/goals', 'POST', { groupId: book.id, authorId: 'yuki', titles: ['Read a book'], year: 2026, category: 'Fun' });
+  const goalId = goals.goals.at(-1).id;
+  const [, posted] = await call('/checkins', 'POST', { groupId: book.id, goalId, title: 'Chapter one', photo: 'data:image/png;base64,' + png });
+  const checkin = posted.checkins.at(-1);
+  const [leftStatus, left] = await call(path + '/leave', 'POST', { memberId: 'yuki' });
+  assert.equal(leftStatus, 200);
+  assert.deepEqual(left.groups.find((group) => group.id === book.id), book);
+  assert.ok(!left.goals.some((goal) => goal.id === goalId));
+  assert.ok(!left.checkins.some((item) => item.id === checkin.id));
+  assert.deepEqual(left.checkins.find((item) => item.id === example.id), example);
+  assert.equal((await fetch(url + checkin.photoUrl)).status, 404);
+});
+
+test('Feed data and photos follow membership and visibility, including after a settings change', async (t) => {
+  const { call, url } = await setup(t);
+  const [, created] = await call('/groups', 'POST', { name: 'Invite only' });
+  const group = created.groups.at(-1);
+  assert.equal(group.visibility, 'private');
+  const [, posted] = await call('/checkins', 'POST', { groupId: group.id, title: 'Private update', photo: 'data:image/png;base64,' + png });
+  const checkin = posted.checkins.at(-1);
+  const [, before] = await call('/state', 'GET', undefined, 'kenji');
+  assert.ok(!before.groups.some((item) => [group.id, 'college'].includes(item.id)));
+  assert.ok(!before.goals.some((item) => item.groupId === 'college'));
+  assert.ok(!before.checkins.some((item) => [group.id, 'college'].includes(item.groupId)));
+  assert.ok(before.checkins.some((item) => item.groupId === 'book-club'));
+  assert.equal((await fetch(`${url}${checkin.photoUrl}?as=kenji`)).status, 404);
+  assert.equal((await call(`/groups/${group.id}`, 'PATCH', { name: group.name, visibility: 'friends' }))[0], 400);
+  assert.equal((await call(`/groups/${group.id}`, 'PATCH', { name: group.name, visibility: 'public' }))[0], 200);
+  const [, after] = await call('/state', 'GET', undefined, 'kenji');
+  assert.ok(after.checkins.some((item) => item.id === checkin.id));
+  assert.equal((await fetch(`${url}${checkin.photoUrl}?as=kenji`)).status, 200);
+});
+
+test('Migrating an existing notebook keeps legacy content and adds discoverable examples only once', async (t) => {
+  const original = seed();
+  const ids = ['college', 'runners', 'tokyo'];
+  const legacy = {
+    members: original.members,
+    groups: original.groups.filter((group) => ids.includes(group.id)).map(({ visibility, ...group }) => group),
+    goals: original.goals.filter((item) => ids.includes(item.groupId)),
+    checkins: original.checkins.filter((item) => ids.includes(item.groupId)),
+  };
+  const { call, file } = await setup(t, legacy);
+  const [, migrated] = await call('/state');
+  assert.ok(migrated.groups.filter((group) => ids.includes(group.id)).every((group) => group.visibility === 'private'));
+  assert.deepEqual(migrated.goals.slice(0, legacy.goals.length), legacy.goals);
+  assert.deepEqual(migrated.checkins.slice(0, legacy.checkins.length), legacy.checkins);
+  assert.equal(migrated.groups.filter((group) => group.visibility === 'public').length, 2);
+  const [, reopened] = await (await setup(t, JSON.parse(await readFile(file, 'utf8')))).call('/state');
+  assert.deepEqual(reopened, migrated);
+});
+
 test('Check-ins persist with optional photos and goal links; cheers, comments, and author-controlled deletion update the feed', async (t) => {
   const { call, url, file } = await setup(t);
   const [, initial] = await call('/state');
@@ -167,7 +243,7 @@ test('Check-ins persist with optional photos and goal links; cheers, comments, a
   assert.equal((await call('/checkins', 'POST', { ...input, title: ' ' }))[0], 400);
   assert.equal((await call('/checkins', 'POST', { ...input, groupId: 'college' }))[0], 400);
   assert.equal((await call('/checkins', 'POST', { ...input, goalId: 'seed-13' }))[0], 400);
-  assert.equal((await call('/checkins', 'POST', { ...input, authorId: 'maya' }))[0], 400);
+  assert.equal((await call('/checkins', 'POST', { ...input, authorId: 'maya' }, 'maya'))[0], 400);
   assert.equal((await call('/checkins', 'POST', { ...input, photo: 'data:image/png;base64,SGVsbG8=' }))[0], 400);
   assert.equal((await call('/checkins', 'POST', { ...input, photo: 'data:image/svg+xml;base64,' + png }))[0], 400);
   assert.equal((await call('/checkins', 'POST', { ...input, photo: 'data:image/png;base64,' + png + 'A'.repeat(7 * 1024 * 1024) }))[0], 413);
@@ -188,15 +264,15 @@ test('Check-ins persist with optional photos and goal links; cheers, comments, a
   assert.deepEqual(Buffer.from(await image.arrayBuffer()), Buffer.from(png, 'base64'));
 
   const path = `/checkins/${item.id}`;
-  assert.equal((await call(path + '/comments', 'POST', { authorId: 'kenji', text: '' }))[0], 400);
-  assert.equal((await call(path + '/comments', 'POST', { authorId: 'maya', text: 'Great work!' }))[0], 403);
-  assert.equal((await call(path + '/reactions', 'POST', { authorId: 'kenji', emoji: 'nope' }))[0], 400);
-  const [, commented] = await call(path + '/comments', 'POST', { authorId: 'kenji', text: ' Nice run! ' });
+  assert.equal((await call(path + '/comments', 'POST', { authorId: 'kenji', text: '' }, 'kenji'))[0], 400);
+  assert.equal((await call(path + '/comments', 'POST', { authorId: 'maya', text: 'Great work!' }, 'maya'))[0], 403);
+  assert.equal((await call(path + '/reactions', 'POST', { authorId: 'kenji', emoji: 'nope' }, 'kenji'))[0], 400);
+  const [, commented] = await call(path + '/comments', 'POST', { authorId: 'kenji', text: ' Nice run! ' }, 'kenji');
   assert.deepEqual(commented.checkins.at(-1).comments.map(({ text, authorId }) => [text, authorId]), [['Nice run!', 'kenji']]);
-  const [, cheered] = await call(path + '/reactions', 'POST', { authorId: 'sofia', emoji: '🎉' });
+  const [, cheered] = await call(path + '/reactions', 'POST', { authorId: 'sofia', emoji: '🎉' }, 'sofia');
   assert.equal(cheered.checkins.at(-1).reactions['🎉'], 1);
-  assert.deepEqual(JSON.parse(await readFile(file, 'utf8')).checkins, cheered.checkins);
-  assert.equal((await call(path, 'DELETE', { authorId: 'sofia' }))[0], 403);
+  assert.deepEqual(JSON.parse(await readFile(file, 'utf8')).checkins.filter((checkin) => cheered.groups.some((group) => group.id === checkin.groupId)), cheered.checkins);
+  assert.equal((await call(path, 'DELETE', { authorId: 'sofia' }, 'sofia'))[0], 403);
   const [deletedStatus, deleted] = await call(path, 'DELETE', { authorId: 'yuki' });
   assert.equal(deletedStatus, 200);
   assert.equal(deleted.checkins.some((checkin) => checkin.id === item.id), false);
@@ -214,10 +290,10 @@ test('Removing a group or member clears their group check-ins, comments and phot
   const { call, url } = await setup(t);
   const [, posted] = await call('/checkins', 'POST', { authorId: 'yuki', groupId: 'college', title: 'A photo', photo: 'data:image/png;base64,' + png });
   const item = posted.checkins.at(-1);
-  const [, removed] = await call('/groups/college/members/yuki', 'DELETE');
+  const [, removed] = await call('/groups/college/members/yuki', 'DELETE', undefined, 'maya');
   assert.equal(removed.checkins.some((checkin) => checkin.groupId === 'college' && (checkin.authorId === 'yuki' || checkin.comments.some((c) => c.authorId === 'yuki'))), false);
   assert.equal((await fetch(url + item.photoUrl)).status, 404);
-  const [, deleted] = await call('/groups/college', 'DELETE');
+  const [, deleted] = await call('/groups/college', 'DELETE', undefined, 'maya');
   assert.deepEqual(deleted.checkins, posted.checkins.filter((checkin) => checkin.groupId !== 'college'));
 });
 

@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { seed, seedCheckins } from './seed.mjs';
+import { migrateDiscovery, seed } from './seed.mjs';
 import { mountCheckins, removeCheckinPhoto } from './checkins.mjs';
 
 const categories = ['Travel', 'Health', 'Career', 'Creative', 'Relationships', 'Money', 'Fun'];
@@ -13,6 +13,14 @@ const emptyReactions = () => ({ '🎉': 0, '🔥': 0, '❤️': 0 });
 const clock = () => new Date().toISOString();
 const clean = (value) => typeof value === 'string' ? value.trim() : '';
 const validYear = (year) => Number.isInteger(year) && year >= 1900 && year < 9999;
+const validVisibility = (visibility) => visibility === 'public' || visibility === 'private';
+const canView = (group, actor) => Boolean(group && (group.visibility === 'public' || group.memberIds.includes(actor)));
+
+function viewState(state, actor) {
+  const groups = state.groups.filter((group) => canView(group, actor));
+  const ids = new Set(groups.map((group) => group.id));
+  return { members: state.members, groups, goals: state.goals.filter((goal) => ids.has(goal.groupId)), checkins: state.checkins.filter((item) => ids.has(item.groupId)) };
+}
 
 export function createApp(file = process.env.WISHBOOK_DATA_FILE || fileURLToPath(new URL('../data/wishbook.json', import.meta.url))) {
   const app = express();
@@ -22,11 +30,9 @@ export function createApp(file = process.env.WISHBOOK_DATA_FILE || fileURLToPath
     writeFileSync(`${file}.tmp`, JSON.stringify(state, null, 2));
     renameSync(`${file}.tmp`, file);
   };
-  let state = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : seed();
-  if (!Array.isArray(state.checkins)) {
-    state.checkins = seedCheckins(state);
-    save(state);
-  } else if (!existsSync(file)) save(state);
+  const existing = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : null;
+  let state = existing ? migrateDiscovery(existing) : seed();
+  if (state !== existing) save(state);
   const commit = (next, res) => {
     save(next);
     if (state.checkins !== next.checkins) {
@@ -36,43 +42,61 @@ export function createApp(file = process.env.WISHBOOK_DATA_FILE || fileURLToPath
       }
     }
     state = next;
-    res.json(state);
+    res.json(viewState(state, res.locals.actor));
   };
   const reject = (res, message, status = 400) => res.status(status).json({ error: message });
+  const groupFor = (id) => state.groups.find((group) => group.id === id);
+  const editGroup = (group, res) => {
+    if (!canView(group, res.locals.actor)) { reject(res, 'Group not found.', 404); return false; }
+    if (!group.memberIds.includes(res.locals.actor)) { reject(res, 'Join this group to make changes.', 403); return false; }
+    return true;
+  };
+  app.use((req, res, next) => {
+    const requested = req.get('X-Wishbook-Member') || (req.method === 'GET' || req.method === 'HEAD' ? req.query.as : undefined);
+    res.locals.actor = state.members.some((member) => member.id === requested) ? requested : 'yuki';
+    next();
+  });
+  app.use('/api', (_req, res, next) => { res.setHeader('Cache-Control', 'no-store'); next(); });
   app.post('/api/checkins', express.json({ limit: '7mb' }));
   app.use(express.json({ limit: '128kb' }));
-  app.get('/api/state', (_req, res) => res.json(state));
-  mountCheckins(app, { uploads, getState: () => state, commit, reject, clean, clock, emptyReactions });
+  app.get('/api/state', (_req, res) => res.json(viewState(state, res.locals.actor)));
+  mountCheckins(app, { uploads, getState: () => state, commit, reject, clean, clock, emptyReactions, canView });
 
   app.post('/api/groups', (req, res) => {
-    const { memberId, name, description, emoji } = req.body ?? {};
-    if (!state.members.some((member) => member.id === memberId) || !clean(name) || clean(name).length > 80) return reject(res, 'Enter a group name of up to 80 characters.');
+    const { name, description, emoji, visibility = 'private', memberId = res.locals.actor } = req.body ?? {};
+    if (!state.members.some((member) => member.id === memberId)) return reject(res, 'Choose an existing member.');
+    if (req.get('X-Wishbook-Member') && memberId !== res.locals.actor) return reject(res, 'Use your active member.', 403);
+    res.locals.actor = memberId;
+    if (!clean(name) || clean(name).length > 80) return reject(res, 'Enter a group name of up to 80 characters.');
+    if (!validVisibility(visibility)) return reject(res, 'Choose Public or Private.');
     const group = {
       id: randomUUID(), name: clean(name), description: clean(description).slice(0, 400),
       emoji: Array.from(clean(emoji)).slice(0, 8).join('') || '✦',
-      color: colors[state.groups.length % colors.length], memberIds: [memberId], createdAt: clock(),
+      color: colors[state.groups.length % colors.length], memberIds: [memberId], visibility, createdAt: clock(),
     };
     commit({ ...state, groups: [...state.groups, group] }, res);
   });
 
   app.patch('/api/groups/:id', (req, res) => {
-    const group = state.groups.find(({ id }) => id === req.params.id);
-    if (!group) return reject(res, 'Group not found.', 404);
+    const group = groupFor(req.params.id);
+    if (!editGroup(group, res)) return;
     const name = clean(req.body?.name);
+    const { visibility = group.visibility } = req.body ?? {};
     if (!name || name.length > 80) return reject(res, 'Enter a group name of up to 80 characters.');
-    commit({ ...state, groups: state.groups.map((item) => item === group ? { ...item, name } : item) }, res);
+    if (!validVisibility(visibility)) return reject(res, 'Choose Public or Private.');
+    commit({ ...state, groups: state.groups.map((item) => item === group ? { ...item, name, visibility } : item) }, res);
   });
 
   app.delete('/api/groups/:id', (req, res) => {
+    if (!editGroup(groupFor(req.params.id), res)) return;
     const groups = state.groups.filter(({ id }) => id !== req.params.id);
-    if (groups.length === state.groups.length) return reject(res, 'Group not found.', 404);
     commit({ ...state, groups, goals: state.goals.filter((goal) => goal.groupId !== req.params.id),
       checkins: state.checkins.filter((item) => item.groupId !== req.params.id) }, res);
   });
 
   app.post('/api/groups/:id/members', (req, res) => {
-    const group = state.groups.find(({ id }) => id === req.params.id);
-    if (!group) return reject(res, 'Group not found.', 404);
+    const group = groupFor(req.params.id);
+    if (!editGroup(group, res)) return;
     const name = clean(req.body?.name);
     const existing = state.members.find((member) => member.id === req.body?.memberId);
     if (req.body?.memberId && !existing) return reject(res, 'Member not found.', 404);
@@ -86,20 +110,42 @@ export function createApp(file = process.env.WISHBOOK_DATA_FILE || fileURLToPath
       groups: state.groups.map((item) => item === group ? { ...group, memberIds: [...group.memberIds, member.id] } : item) }, res);
   });
 
-  app.delete('/api/groups/:id/members/:memberId', (req, res) => {
-    const group = state.groups.find(({ id }) => id === req.params.id);
-    const { memberId } = req.params;
-    if (!group?.memberIds.includes(memberId)) return reject(res, 'Group member not found.', 404);
+  function removeMember(group, memberId, res) {
+    if (!editGroup(group, res)) return;
+    if (!group.memberIds.includes(memberId)) return reject(res, 'Group member not found.', 404);
     if (group.memberIds.length === 1) return reject(res, 'A group needs at least one member. Delete the group instead.');
     commit({ ...state, groups: state.groups.map((item) => item === group ? { ...group, memberIds: group.memberIds.filter((id) => id !== memberId) } : item),
       goals: state.goals.filter((goal) => goal.groupId !== group.id || goal.authorId !== memberId),
       checkins: state.checkins.filter((item) => item.groupId !== group.id || item.authorId !== memberId)
         .map((item) => item.groupId === group.id ? { ...item, comments: item.comments.filter((comment) => comment.authorId !== memberId) } : item) }, res);
+  }
+  app.delete('/api/groups/:id/members/:memberId', (req, res) => removeMember(groupFor(req.params.id), req.params.memberId, res));
+  function membershipActor(req, res) {
+    const memberId = req.body?.memberId;
+    if (!state.members.some((member) => member.id === memberId)) { reject(res, 'Choose an existing member.'); return; }
+    if (req.get('X-Wishbook-Member') && memberId !== res.locals.actor) { reject(res, 'Use your active member.', 403); return; }
+    res.locals.actor = memberId;
+    return memberId;
+  }
+  app.post('/api/groups/:id/leave', (req, res) => {
+    const actor = membershipActor(req, res);
+    if (actor) removeMember(groupFor(req.params.id), actor, res);
+  });
+
+  app.post('/api/groups/:id/join', (req, res) => {
+    const group = groupFor(req.params.id);
+    const actor = membershipActor(req, res);
+    if (!actor) return;
+    if (!group) return reject(res, 'Group not found.', 404);
+    if (group.visibility !== 'public') return reject(res, 'Private groups are invite-only.', 403);
+    if (group.memberIds.includes(actor)) return reject(res, 'You already belong to this group.', 409);
+    commit({ ...state, groups: state.groups.map((item) => item === group ? { ...group, memberIds: [...group.memberIds, actor] } : item) }, res);
   });
 
   app.post('/api/goals', (req, res) => {
     const { groupId, authorId, year, category, notes, titles } = req.body ?? {};
-    const group = state.groups.find(({ id }) => id === groupId);
+    const group = groupFor(groupId);
+    if (!editGroup(group, res)) return;
     if (!group?.memberIds.includes(authorId) || !validYear(year) || !categories.includes(category)) {
       return reject(res, 'Choose a group, member, year, and category.');
     }
@@ -118,6 +164,7 @@ export function createApp(file = process.env.WISHBOOK_DATA_FILE || fileURLToPath
   app.patch('/api/goals/:id', (req, res) => {
     const original = state.goals.find(({ id }) => id === req.params.id);
     if (!original) return reject(res, 'Goal not found.', 404);
+    if (!editGroup(groupFor(original.groupId), res)) return;
     const { title, notes, category, status, yearEndNote, undoRollover } = req.body ?? {};
     if ((title !== undefined && (!clean(title) || clean(title).length > 180)) ||
       (notes !== undefined && (typeof notes !== 'string' || clean(notes).length > 2000)) ||
@@ -154,6 +201,7 @@ export function createApp(file = process.env.WISHBOOK_DATA_FILE || fileURLToPath
   app.post('/api/goals/:id/reactions', (req, res) => {
     const goal = state.goals.find(({ id }) => id === req.params.id);
     if (!goal) return reject(res, 'Goal not found.', 404);
+    if (!editGroup(groupFor(goal.groupId), res)) return;
     const emoji = req.body?.emoji;
     if (!Object.hasOwn(emptyReactions(), emoji)) return reject(res, 'Choose a supported reaction.');
     const updated = { ...goal, updatedAt: clock(), reactions: { ...goal.reactions, [emoji]: goal.reactions[emoji] + 1 } };
@@ -161,8 +209,10 @@ export function createApp(file = process.env.WISHBOOK_DATA_FILE || fileURLToPath
   });
 
   app.delete('/api/goals/:id', (req, res) => {
+    const goal = state.goals.find(({ id }) => id === req.params.id);
+    if (!goal) return reject(res, 'Goal not found.', 404);
+    if (!editGroup(groupFor(goal.groupId), res)) return;
     const goals = state.goals.filter(({ id }) => id !== req.params.id);
-    if (goals.length === state.goals.length) return reject(res, 'Goal not found.', 404);
     commit({ ...state, goals }, res);
   });
 
