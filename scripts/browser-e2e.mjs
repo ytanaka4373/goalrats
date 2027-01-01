@@ -110,10 +110,7 @@ try {
   assert.ok(!navigation.isDownload);
   assert.equal(navigation.errorText, undefined);
   await send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: destination });
-  const openEmail = async () => {
-    await click(named('Sign in'));
-    await click(named('Continue with Email'));
-  };
+  const openEmail = () => click(named('Sign in'));
   const request = async (email) => {
     await fill('dialog input[type="email"]', email);
     await click(named('Send 6-digit code', 'dialog button'));

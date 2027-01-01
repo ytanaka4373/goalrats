@@ -104,17 +104,16 @@ export function createApp(file = process.env.WISHBOOK_DATA_FILE || (process.env.
   mountAuth(app, {
     file,
     lookup: (id) => state.members.find((member) => member.id === id && member.account),
-    register: (account, name, picture, image) => {
+    register: (account, name, image) => {
       const existing = state.members.find((member) => member.account?.key === account.key);
-      if (existing && !image && (!picture || existing.avatarUrl || existing.avatarCustomized)) return existing;
+      if (existing && !image) return existing;
       return persistPhoto(image, (upload) => {
-        const avatar = upload || picture;
         const member = {
           ...(existing ?? {
             id: `account-${randomUUID()}`, name, account, avatarColor: colors[state.members.length % colors.length],
             initials: name.split(/\s+/u).slice(0, 2).map((part) => Array.from(part)[0]).join('').toUpperCase(),
           }),
-          ...(avatar ? { avatarUrl: avatar } : {}), ...(upload ? { avatarCustomized: true } : {}),
+          ...(upload ? { avatarUrl: upload, avatarCustomized: true } : {}),
         };
         update({ ...state, members: existing ? state.members.map((item) => item === existing ? member : item) : [...state.members, member] });
         return member;

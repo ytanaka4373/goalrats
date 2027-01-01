@@ -37,8 +37,8 @@ function cookie(response, name) {
   return response.headers.getSetCookie().find((value) => value.startsWith(`${name}=`))?.split(';')[0];
 }
 
-function providerEnv(t, values = {}) {
-  const keys = ['GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET', 'LINKEDIN_CLIENT_ID', 'LINKEDIN_CLIENT_SECRET', 'APP_BASE_URL', 'RESEND_API_KEY', 'EMAIL_FROM'];
+function authEnv(t, values = {}) {
+  const keys = ['APP_BASE_URL', 'RESEND_API_KEY', 'EMAIL_FROM'];
   const old = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
   const set = (env) => {
     for (const key of keys) {
@@ -50,24 +50,22 @@ function providerEnv(t, values = {}) {
   t.after(() => set(old));
 }
 
-test('Preview sign-in is browser-scoped; sessions persist and sign-out revokes them', async (t) => {
-  providerEnv(t);
+test('Email sign-in persists cookie sessions and protects profile photos', async (t) => {
+  authEnv(t);
   const { url, file } = await setup(t);
   const me = (headers) => fetch(`${url}/api/auth/me`, { headers }).then((res) => res.json());
-  const demo = (body, headers) => fetch(`${url}/api/auth/demo-signin`, { method: 'POST',
+  const post = (path, body, headers) => fetch(`${url}/api/auth/email/${path}`, { method: 'POST',
     headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body) });
-  assert.deepEqual(await me(), { user: null, providers: { google: false, linkedin: false }, emailDelivery: 'preview', previewAllowed: true });
-  const details = { provider: 'google', name: 'Preview User', email: 'preview@example.test', photo };
-  assert.equal((await demo({})).status, 400);
-  assert.equal((await demo({ ...details, provider: 'invalid' })).status, 400);
-  assert.equal((await demo({ ...details, photo: 'wrong' })).status, 400);
-  assert.equal((await demo(details, { Origin: 'https://other.example' })).status, 403);
-  const signed = await demo(details);
+  assert.deepEqual(await me(), { user: null, emailDelivery: 'preview', previewAllowed: true });
+  const details = { name: 'Preview User', email: 'preview@example.test' };
+  assert.equal((await post('request-code', details, { Origin: 'https://other.example' })).status, 403);
+  const request = await post('request-code', details);
+  const signed = await post('verify-code', { email: details.email, code: (await request.json()).previewCode, photo },
+    { Cookie: cookie(request, 'goalrats_preview') });
   assert.equal(signed.status, 200);
   const { user } = await signed.json();
   assert.equal(user.preview, true);
   const session = cookie(signed, 'goalrats_session');
-  const browser = cookie(signed, 'goalrats_preview');
   assert.match(signed.headers.getSetCookie().find((item) => item.startsWith('goalrats_session=')), /HttpOnly; SameSite=Lax/i);
   assert.deepEqual((await me({ Cookie: session })).user, user);
   assert.equal((await me({ Cookie: `${session}x` })).user, null);
@@ -89,14 +87,10 @@ test('Preview sign-in is browser-scoped; sessions persist and sign-out revokes t
   assert.equal(signout.status, 200);
   assert.equal((await signout.json()).user, null);
   assert.equal((await me(headers)).user, null);
-  const same = await demo({ ...details, photo: undefined }, { Cookie: browser });
-  assert.equal((await same.json()).user.id, user.id);
-  const other = await demo({ ...details, photo: undefined });
-  assert.notEqual((await other.json()).user.id, user.id);
 });
 
 test('Email preview codes are single-use, browser scoped and create persistent accounts', async (t) => {
-  providerEnv(t);
+  authEnv(t);
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
   const { url, file } = await setup(t);
   const post = (path, body, headers = {}) => fetch(`${url}/api/auth/${path}`, {
@@ -148,7 +142,7 @@ test('Email preview codes are single-use, browser scoped and create persistent a
 });
 
 test('Email challenges expire, lock after five guesses and enforce resend limits', async (t) => {
-  providerEnv(t);
+  authEnv(t);
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
   const { url, file } = await setup(t);
   const email = 'limits@example.test';
@@ -188,7 +182,7 @@ test('Email challenges expire, lock after five guesses and enforce resend limits
 });
 
 test('Resend sends only to the requested address and never returns a preview code', async (t) => {
-  providerEnv(t, { RESEND_API_KEY: 'test-key', EMAIL_FROM: 'GoalRats <mail@example.test>' });
+  authEnv(t, { RESEND_API_KEY: 'test-key', EMAIL_FROM: 'GoalRats <mail@example.test>' });
   const { url } = await setup(t);
   const realFetch = fetch;
   const deliveries = [];
@@ -218,87 +212,34 @@ test('Resend sends only to the requested address and never returns a preview cod
 
 test('HTTPS embeds can sign in and use a preview session without third-party cookies', async (t) => {
   const origin = 'https://wishbook--i9cv4gou.preview.devinapps.com';
-  providerEnv(t, { APP_BASE_URL: origin });
+  authEnv(t, { APP_BASE_URL: origin });
   const { url } = await setup(t);
   const headers = { Origin: origin, 'Sec-Fetch-Site': 'cross-site', 'Content-Type': 'application/json' };
   const me = (authorization) => fetch(`${url}/api/auth/me`, { headers: { Authorization: authorization } }).then((res) => res.json());
-  for (const provider of ['google', 'linkedin']) {
-    const signed = await fetch(`${url}/api/auth/demo-signin`, { method: 'POST', headers,
-      body: JSON.stringify({ provider, name: 'Embedded User', email: 'embedded@example.test', photo }) });
-    assert.equal(signed.status, 200);
-    const cookies = signed.headers.getSetCookie();
-    assert.match(cookies.find((value) => value.startsWith('goalrats_session=')), /HttpOnly; Secure; SameSite=None/);
-    assert.match(cookies.find((value) => value.startsWith('goalrats_preview=')), /Secure; Partitioned; SameSite=None/);
-    const { user, sessionToken } = await signed.json();
-    const authorization = `Bearer ${sessionToken}`;
-    assert.equal(user.provider, provider);
-    assert.deepEqual((await me(authorization)).user, user);
-    assert.equal((await me(authorization + 'x')).user, null);
-    const state = await fetch(`${url}/api/state`, { headers: { Authorization: authorization, 'X-Wishbook-Member': user.id } });
-    assert.equal(state.status, 200);
-    const { avatarUrl } = (await state.json()).members.find(({ id }) => id === user.id);
-    assert.equal((await fetch(url + avatarUrl, { headers: { Authorization: authorization } })).status, 200);
-    const logout = (extra = {}) => fetch(`${url}/api/auth/logout`, { method: 'POST', headers: { ...headers, Authorization: authorization, ...extra } });
-    assert.equal((await logout({ Origin: 'https://other.example' })).status, 403);
-    assert.deepEqual((await me(authorization)).user, user);
-    assert.equal((await logout()).status, 200);
-    assert.equal((await me(authorization)).user, null);
-  }
-});
-
-test('Configured Google and LinkedIn exchange a valid callback and store the provider profile photo', async (t) => {
-  providerEnv(t, { GOOGLE_CLIENT_ID: 'test-google', GOOGLE_CLIENT_SECRET: 'fake-google', LINKEDIN_CLIENT_ID: 'test-linkedin',
-    LINKEDIN_CLIENT_SECRET: 'fake-linkedin', APP_BASE_URL: 'https://goals.example.test' });
-  const { url } = await setup(t);
-  const realFetch = globalThis.fetch;
-  const exchanges = [];
-  t.mock.method(globalThis, 'fetch', (input, options) => {
-    if (input.startsWith(url)) return realFetch(input, options);
-    if (input.endsWith('token') || input.endsWith('accessToken')) {
-      exchanges.push(options.body);
-      return Promise.resolve(Response.json({ access_token: 'fixture-token' }));
-    }
-    assert.match(input, /userinfo$/);
-    assert.equal(options.headers.Authorization, 'Bearer fixture-token');
-    return Promise.resolve(Response.json({ sub: 'same-sub', name: 'OAuth User', picture: 'https://images.example.test/profile.png' }));
-  });
-  const providerIds = [];
-  for (const provider of ['google', 'linkedin']) {
-    const callback = `/auth/${provider}/callback`;
-    const denied = await fetch(`${url}/api/auth/demo-signin`, { method: 'POST',
-      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ provider, name: 'OAuth User', email: 'preview@example.test' }) });
-    assert.equal(denied.status, 403);
-    const start = await fetch(`${url}/auth/${provider}`, { redirect: 'manual' });
-    const target = new URL(start.headers.get('location'));
-    assert.equal(target.hostname, provider === 'google' ? 'accounts.google.com' : 'www.linkedin.com');
-    assert.equal(target.searchParams.get('redirect_uri'), `https://goals.example.test${callback}`);
-    assert.ok(target.searchParams.get('state'));
-    assert.match(start.headers.getSetCookie()[0], /HttpOnly; Secure; SameSite=Lax/i);
-    const headers = { Cookie: cookie(start, 'goalrats_oauth') };
-    const invalid = await fetch(`${url}${callback}?code=fixture&state=invalid`, { headers, redirect: 'manual' });
-    assert.equal(invalid.headers.get('location'), '/?auth=failed');
-    const signed = await fetch(`${url}${callback}?code=fixture&state=${target.searchParams.get('state')}`, { headers, redirect: 'manual' });
-    assert.equal(signed.headers.get('location'), '/?group=home');
-    const exchange = exchanges.at(-1);
-    assert.equal(exchange.get('code'), 'fixture');
-    assert.equal(Boolean(exchange.get('code_verifier')), provider === 'google');
-    const session = { Cookie: cookie(signed, 'goalrats_session') };
-    const { user, providers } = await fetch(`${url}/api/auth/me`, { headers: session }).then((res) => res.json());
-    assert.deepEqual(providers, { google: true, linkedin: true });
-    assert.equal(user.provider, provider);
-    assert.equal(user.preview, false);
-    const state = await fetch(`${url}/api/state`, { headers: session }).then((res) => res.json());
-    assert.equal(state.members.find((member) => member.id === user.id).avatarUrl, 'https://images.example.test/profile.png');
-    const privateGroup = await fetch(`${url}/api/groups`, { method: 'POST', headers: { ...session, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name: 'Account notebook', photo }) }).then((res) => res.json());
-    const group = privateGroup.groups.at(-1);
-    assert.deepEqual(group.memberIds, [user.id]);
-    assert.equal((await fetch(url + group.imageUrl)).status, 404);
-    assert.equal((await fetch(url + group.imageUrl, { headers: session })).status, 200);
-    providerIds.push(user.id);
-  }
-  assert.equal(exchanges.length, 2);
-  assert.notEqual(...providerIds);
+  const post = (path, body, extra = {}) => fetch(`${url}/api/auth/email/${path}`, { method: 'POST', headers: { ...headers, ...extra }, body: JSON.stringify(body) });
+  const email = 'embedded@example.test';
+  const request = await post('request-code', { name: 'Embedded User', email });
+  assert.equal(request.status, 200);
+  const browser = cookie(request, 'goalrats_preview');
+  assert.match(request.headers.getSetCookie().find((value) => value.startsWith('goalrats_preview=')), /Secure; Partitioned; SameSite=None/);
+  const signed = await post('verify-code', { email, code: (await request.json()).previewCode, photo }, { Cookie: browser });
+  assert.equal(signed.status, 200);
+  const cookies = signed.headers.getSetCookie();
+  assert.match(cookies.find((value) => value.startsWith('goalrats_session=')), /HttpOnly; Secure; SameSite=None/);
+  const { user, sessionToken } = await signed.json();
+  const authorization = `Bearer ${sessionToken}`;
+  assert.equal(user.provider, 'email');
+  assert.deepEqual((await me(authorization)).user, user);
+  assert.equal((await me(authorization + 'x')).user, null);
+  const state = await fetch(`${url}/api/state`, { headers: { Authorization: authorization, 'X-Wishbook-Member': user.id } });
+  assert.equal(state.status, 200);
+  const { avatarUrl } = (await state.json()).members.find(({ id }) => id === user.id);
+  assert.equal((await fetch(url + avatarUrl, { headers: { Authorization: authorization } })).status, 200);
+  const logout = (extra = {}) => fetch(`${url}/api/auth/logout`, { method: 'POST', headers: { ...headers, Authorization: authorization, ...extra } });
+  assert.equal((await logout({ Origin: 'https://other.example' })).status, 403);
+  assert.deepEqual((await me(authorization)).user, user);
+  assert.equal((await logout()).status, 200);
+  assert.equal((await me(authorization)).user, null);
 });
 
 test('Profile and group photos validate, persist, replace and remove without changing goals', async (t) => {

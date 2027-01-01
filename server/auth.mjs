@@ -1,42 +1,20 @@
-import { createHash, createHmac, randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
+import { createHmac, randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { decodePhoto } from './checkins.mjs';
 import { origin, publicMode } from './security.mjs';
 
-const providers = {
-  google: {
-    authorize: 'https://accounts.google.com/o/oauth2/v2/auth',
-    token: 'https://oauth2.googleapis.com/token',
-    userinfo: 'https://openidconnect.googleapis.com/v1/userinfo',
-    pkce: true,
-  },
-  linkedin: {
-    authorize: 'https://www.linkedin.com/oauth/v2/authorization',
-    token: 'https://www.linkedin.com/oauth/v2/accessToken',
-    userinfo: 'https://api.linkedin.com/v2/userinfo',
-  },
-};
 const sessionCookie = 'goalrats_session';
 const previewCookie = 'goalrats_preview';
-const stateCookie = 'goalrats_oauth';
 const sessionAge = 30 * 24 * 60 * 60 * 1000;
-const stateAge = 10 * 60 * 1000;
+const codeAge = 10 * 60 * 1000;
 const resendDelay = 60_000;
 const deliveryWindow = 60 * 60 * 1000;
 const token = () => randomBytes(32).toString('base64url');
-const jsonHeaders = { Accept: 'application/json' };
 
-function cookieOptions(req, name, path = '/') {
+function cookieOptions(req, name) {
   const secure = origin(req).startsWith('https:');
-  return { httpOnly: true, sameSite: secure && !publicMode() && name !== stateCookie ? 'none' : 'lax', secure, path,
+  return { httpOnly: true, sameSite: secure && !publicMode() ? 'none' : 'lax', secure, path: '/',
     partitioned: secure && name === previewCookie };
-}
-
-function credentials(provider) {
-  const prefix = provider.toUpperCase();
-  const id = process.env[`${prefix}_CLIENT_ID`]?.trim();
-  const secret = process.env[`${prefix}_CLIENT_SECRET`]?.trim();
-  return id && secret ? { id, secret } : null;
 }
 
 function emailAddress(email) {
@@ -45,12 +23,6 @@ function emailAddress(email) {
   if (normalized.length <= 254 && /^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/.test(normalized)) return normalized;
 }
 
-function profile(name, email) {
-  const address = emailAddress(email);
-  if (typeof name !== 'string' || !address) return null;
-  name = name.trim();
-  return name && name.length <= 60 ? { name, email: address } : null;
-}
 
 function emailConfig() {
   const apiKey = process.env.RESEND_API_KEY?.trim();
@@ -58,13 +30,6 @@ function emailConfig() {
   return { apiKey, from, delivery: apiKey && from ? 'resend' : apiKey || from || publicMode() ? 'unavailable' : 'preview' };
 }
 
-function profilePhoto(picture) {
-  if (typeof picture !== 'string' || picture.length > 2048) return;
-  try {
-    const url = new URL(picture);
-    if (url.protocol === 'https:' && !url.username && !url.password) return url.href;
-  } catch { /* A photo is optional. */ }
-}
 
 export function mountAuth(app, { file, register, lookup }) {
   const authFile = `${file}.auth`;
@@ -101,8 +66,8 @@ export function mountAuth(app, { file, register, lookup }) {
     const value = req.headers.cookie?.split(/;\s*/).find((part) => part.startsWith(`${name}=`))?.slice(name.length + 1);
     return verify(name, value);
   }
-  function setCookie(req, res, name, value, maxAge, path) {
-    res.cookie(name, signed(name, value), { ...cookieOptions(req, name, path), maxAge });
+  function setCookie(req, res, name, value, maxAge) {
+    res.cookie(name, signed(name, value), { ...cookieOptions(req, name), maxAge });
   }
   function sessionIds(req) {
     const bearer = !publicMode() && req.get('Authorization')?.match(/^Bearer ([\w.-]+)$/i)?.[1];
@@ -119,7 +84,6 @@ export function mountAuth(app, { file, register, lookup }) {
   const userOf = (member) => member ? { id: member.id, name: member.name, provider: member.account.provider, preview: member.account.preview } : null;
   const status = (res) => ({
     user: userOf(res.locals.accountMember),
-    providers: { google: Boolean(credentials('google')), linkedin: Boolean(credentials('linkedin')) },
     emailDelivery: emailConfig().delivery,
     previewAllowed: !publicMode(),
   });
@@ -139,7 +103,7 @@ export function mountAuth(app, { file, register, lookup }) {
     const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
     if (!email || name.length > 60) return res.status(400).json({ error: 'Enter a valid email and an optional name up to 60 characters.' });
     const { apiKey, from, delivery } = emailConfig();
-    if (delivery === 'unavailable') return res.status(503).json({ error: 'Email delivery is unavailable. Try another sign-in method.' });
+    if (delivery === 'unavailable') return res.status(503).json({ error: 'Email sign-in is temporarily unavailable.' });
     const existingBrowser = delivery === 'preview' && readCookie(req, previewCookie);
     const browser = delivery === 'preview' ? existingBrowser || token() : '';
     const key = sign(`email-account:${delivery}:${browser}:${email}`);
@@ -153,7 +117,7 @@ export function mountAuth(app, { file, register, lookup }) {
     if (deliveries.length >= 120) return limited('Too many codes requested. Try again later.', deliveries[0] + deliveryWindow);
     const code = String(randomInt(1_000_000)).padStart(6, '0');
     const nonce = token();
-    const challenge = { nonce, digest: sign(`email-code:${key}:${nonce}:${code}`), expires: now + stateAge, attempts: 5, name };
+    const challenge = { nonce, digest: sign(`email-code:${key}:${nonce}:${code}`), expires: now + codeAge, attempts: 5, name };
     store.emailCodes[key] = { sends: [...sends, now], challenge };
     store.emailDeliveries = [...deliveries, now];
     save();
@@ -174,7 +138,7 @@ export function mountAuth(app, { file, register, lookup }) {
     } else {
       setCookie(req, res, previewCookie, browser, sessionAge);
     }
-    res.json({ sent: true, delivery, expiresInSeconds: stateAge / 1000, resendInSeconds: resendDelay / 1000,
+    res.json({ sent: true, delivery, expiresInSeconds: codeAge / 1000, resendInSeconds: resendDelay / 1000,
       ...(delivery === 'preview' ? { previewCode: code } : {}) });
   });
   app.post('/api/auth/email/verify-code', (req, res) => {
@@ -182,7 +146,7 @@ export function mountAuth(app, { file, register, lookup }) {
     const email = emailAddress(req.body?.email);
     if (!email) return res.status(400).json({ error: 'Enter a valid email address.' });
     const { delivery } = emailConfig();
-    if (delivery === 'unavailable') return res.status(503).json({ error: 'Email delivery is unavailable. Try another sign-in method.' });
+    if (delivery === 'unavailable') return res.status(503).json({ error: 'Email sign-in is temporarily unavailable.' });
     const browser = delivery === 'preview' ? readCookie(req, previewCookie) : '';
     const key = sign(`email-account:${delivery}:${browser}:${email}`);
     const entry = store.emailCodes[key];
@@ -204,24 +168,7 @@ export function mountAuth(app, { file, register, lookup }) {
     if (name.length > 60) return res.status(400).json({ error: 'Enter a name up to 60 characters.' });
     delete entry.challenge;
     save();
-    const member = register({ provider: 'email', key, preview: delivery === 'preview' }, name || 'GoalRats member', undefined, image);
-    const sessionToken = startSession(req, res, member);
-    res.locals.accountMember = member;
-    res.json({ ...status(res), sessionToken });
-  });
-  app.post('/api/auth/demo-signin', (req, res) => {
-    if (publicMode()) return res.status(403).json({ error: 'Preview sign-in is disabled.' });
-    const { provider, name, email, photo } = req.body ?? {};
-    if (!Object.hasOwn(providers, provider)) return res.status(400).json({ error: 'Choose Google or LinkedIn.' });
-    if (credentials(provider)) return res.status(403).json({ error: 'Use the provider to sign in.' });
-    const details = profile(name, email);
-    if (!details) return res.status(400).json({ error: 'Enter a name and valid email.' });
-    const image = decodePhoto(photo);
-    if (photo != null && !image) return res.status(400).json({ error: 'Choose a JPG, PNG, GIF, or WebP photo up to 5 MB.' });
-    const browser = readCookie(req, previewCookie) || token();
-    setCookie(req, res, previewCookie, browser, sessionAge);
-    const key = sign(`preview:${browser}:${provider}:${details.email}`);
-    const member = register({ provider, key, preview: true }, details.name, undefined, image);
+    const member = register({ provider: 'email', key, preview: delivery === 'preview' }, name || 'GoalRats member', image);
     const sessionToken = startSession(req, res, member);
     res.locals.accountMember = member;
     res.json({ ...status(res), sessionToken });
@@ -236,61 +183,4 @@ export function mountAuth(app, { file, register, lookup }) {
     res.locals.accountMember = undefined;
     res.json(status(res));
   });
-
-  for (const [provider, config] of Object.entries(providers)) {
-    const path = `/auth/${provider}`;
-    const callback = `${path}/callback`;
-    app.get(path, (req, res) => {
-      const client = credentials(provider);
-      if (!client) return res.redirect('/?auth=unavailable');
-      const state = token();
-      const verifier = config.pkce ? token() : undefined;
-      const redirect = origin(req) + callback;
-      const data = Buffer.from(JSON.stringify({ state, verifier, redirect, expires: Date.now() + stateAge })).toString('base64url');
-      setCookie(req, res, stateCookie, data, stateAge, callback);
-      const url = new URL(config.authorize);
-      url.search = new URLSearchParams({ client_id: client.id, redirect_uri: redirect, response_type: 'code', scope: 'openid profile email', state });
-      if (verifier) {
-        url.searchParams.set('code_challenge', createHash('sha256').update(verifier).digest('base64url'));
-        url.searchParams.set('code_challenge_method', 'S256');
-      }
-      res.set('Cache-Control', 'no-store').redirect(url.href);
-    });
-    app.get(callback, async (req, res) => {
-      const data = readCookie(req, stateCookie);
-      res.clearCookie(stateCookie, cookieOptions(req, stateCookie, callback));
-      res.set('Cache-Control', 'no-store');
-      const client = credentials(provider);
-      const fail = (reason) => {
-        console.warn(`[auth] ${provider} sign-in failed: ${reason}`);
-        return res.redirect('/?auth=failed');
-      };
-      let stage = 'callback validation';
-      try {
-        const saved = data && JSON.parse(Buffer.from(data, 'base64url').toString());
-        if (!client || !saved || saved.expires < Date.now() || saved.state !== req.query.state ||
-          saved.redirect !== origin(req) + callback || typeof req.query.code !== 'string') return fail(stage);
-        stage = 'token exchange';
-        const body = new URLSearchParams({ grant_type: 'authorization_code', code: req.query.code,
-          redirect_uri: saved.redirect, client_id: client.id, client_secret: client.secret });
-        if (saved.verifier) body.set('code_verifier', saved.verifier);
-        const exchange = await fetch(config.token, { method: 'POST', headers: jsonHeaders, body, redirect: 'error', signal: AbortSignal.timeout(10000) });
-        if (!exchange.ok) return fail(`${stage} (HTTP ${exchange.status})`);
-        const { access_token: accessToken } = await exchange.json();
-        if (typeof accessToken !== 'string' || !accessToken) return fail(stage);
-        stage = 'provider profile';
-        const info = await fetch(config.userinfo, { headers: { ...jsonHeaders, Authorization: `Bearer ${accessToken}` }, redirect: 'error', signal: AbortSignal.timeout(10000) });
-        if (!info.ok) return fail(`${stage} (HTTP ${info.status})`);
-        const { sub, name, picture } = await info.json();
-        if (typeof sub !== 'string' || !sub || sub.length > 255) return fail(stage);
-        stage = 'account session';
-        const displayName = typeof name === 'string' ? Array.from(name.trim()).slice(0, 60).join('') : '';
-        const member = register({ provider, key: sign(`oauth:${provider}:${sub}`), preview: false }, displayName || (provider === 'google' ? 'Google member' : 'LinkedIn member'), profilePhoto(picture));
-        startSession(req, res, member);
-        res.redirect('/?group=home');
-      } catch {
-        fail(stage);
-      }
-    });
-  }
 }

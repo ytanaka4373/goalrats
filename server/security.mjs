@@ -4,7 +4,7 @@ export const publicMode = () => process.env.NODE_ENV === 'production' && process
 const safe = (req) => ['GET', 'HEAD', 'OPTIONS'].includes(req.method);
 const minute = 60_000;
 export const uploadRequest = (req) => (
-  (req.method === 'POST' && /^\/api\/(?:checkins|groups|auth\/(?:demo-signin|email\/verify-code))\/?$/i.test(req.path)) ||
+  (req.method === 'POST' && /^\/api\/(?:checkins|groups|auth\/email\/verify-code)\/?$/i.test(req.path)) ||
   (req.method === 'PATCH' && /^\/api\/(?:profile|groups\/[^/]+)\/?$/i.test(req.path))
 );
 
@@ -53,7 +53,7 @@ export function mountSecurity(app) {
     });
     if (publicMode()) res.set('X-Frame-Options', 'DENY');
     if (req.secure || origin(req).startsWith('https:')) res.set('Strict-Transport-Security', 'max-age=31536000');
-    if (/^\/(?:api|auth)(?:\/|$)/i.test(req.path)) res.set('Cache-Control', 'no-store');
+    if (/^\/api(?:\/|$)/i.test(req.path)) res.set('Cache-Control', 'no-store');
     if (/^\/api(?:\/|$)/i.test(req.path) && !safe(req)) {
       const source = req.get('Origin');
       if (source ? source !== origin(req) : ['cross-site', 'same-site'].includes(req.get('Sec-Fetch-Site'))) {
@@ -61,7 +61,7 @@ export function mountSecurity(app) {
       }
       if (!writes(req, res)) return;
     }
-    if ((/^\/auth(?:\/|$)/i.test(req.path) || (/^\/api\/auth(?:\/|$)/i.test(req.path) && !safe(req))) && !auth(req, res)) return;
+    if (/^\/api\/auth(?:\/|$)/i.test(req.path) && !safe(req) && !auth(req, res)) return;
     if (uploadRequest(req) && !uploads(req, res)) return;
     next();
   });

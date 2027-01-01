@@ -10,7 +10,7 @@ const photo = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcS
 
 async function setup(t, options = {}) {
   const vars = { NODE_ENV: 'production', ALLOW_PREVIEW_AUTH: '', APP_BASE_URL: '', TRUST_PROXY_HOPS: '', SESSION_SECRET: '',
-    RESEND_API_KEY: '', EMAIL_FROM: '', GOOGLE_CLIENT_ID: '', GOOGLE_CLIENT_SECRET: '', LINKEDIN_CLIENT_ID: '', LINKEDIN_CLIENT_SECRET: '', ...options };
+    RESEND_API_KEY: '', EMAIL_FROM: '', ...options };
   const old = Object.fromEntries(Object.keys(vars).map((key) => [key, process.env[key]]));
   Object.assign(process.env, vars);
   const dir = await mkdtemp(join(tmpdir(), 'goalrats-security-'));
@@ -51,15 +51,16 @@ test('Public responses set security headers; only trusted HTTPS enables HSTS', a
 
 test('Public mode turns off preview auth and legacy access, including existing preview sessions', async (t) => {
   const send = await setup(t, { ALLOW_PREVIEW_AUTH: 'true', APP_BASE_URL: 'https://goals.example.test' });
-  const details = { provider: 'google', name: 'Demo Friend', email: 'demo@example.test' };
-  const preview = await send('/api/auth/demo-signin', 'POST', details);
+  const details = { name: 'Demo Friend', email: 'demo@example.test' };
+  const request = await send('/api/auth/email/request-code', 'POST', details);
+  const { previewCode } = await request.json();
+  assert.match(previewCode, /^\d{6}$/);
+  const preview = await send('/api/auth/email/verify-code', 'POST', { email: details.email, code: previewCode },
+    { Cookie: cookie(request, 'goalrats_preview') });
   assert.equal(preview.status, 200);
   const previewCookie = cookie(preview);
   assert.match(preview.headers.get('Content-Security-Policy'), /frame-ancestors 'self' https:\/\/app.devin.ai/);
-  const request = await send('/api/auth/email/request-code', 'POST', details);
-  assert.match((await request.json()).previewCode, /^\d{6}$/);
   process.env.ALLOW_PREVIEW_AUTH = '';
-  assert.equal((await send('/api/auth/demo-signin', 'POST', details)).status, 403);
   const sent = await send('/api/auth/email/request-code', 'POST', details);
   assert.equal(sent.status, 503);
   assert.equal((await sent.json()).previewCode, undefined);
@@ -84,7 +85,7 @@ test('Cross-origin writes are denied before handling JSON or acting as a member'
   assert.equal((await send(path, 'POST', body, { Origin: 'https://goals.example.test', 'Sec-Fetch-Site': 'cross-site' })).status, 200);
 });
 
-test('Per-IP quotas cover OAuth, auth POSTs, uploads and other writes', async (t) => {
+test('Per-IP quotas cover auth POSTs, uploads and other writes', async (t) => {
   const send = await setup(t);
   const expectQuota = async (count, path, method, payload, expected) => {
     for (let i = 0; i < count; i++) assert.equal((await send(path, method, payload)).status, expected);
@@ -92,10 +93,9 @@ test('Per-IP quotas cover OAuth, auth POSTs, uploads and other writes', async (t
     assert.equal(response.status, 429);
     assert.ok(Number(response.headers.get('Retry-After')) > 0);
   };
-  for (let i = 0; i < 20; i++) assert.equal((await send('/auth/google')).status, 302);
-  await expectQuota(25, '/api/auth/email/request-code', 'POST', { email: 'tester@example.test' }, 503);
+  await expectQuota(45, '/api/auth/email/request-code', 'POST', { email: 'tester@example.test' }, 503);
   await expectQuota(20, '/api/profile', 'PATCH', { photo }, 401);
-  await expectQuota(43, '/api/goals', 'POST', {}, 401);
+  await expectQuota(23, '/api/goals', 'POST', {}, 401);
   assert.equal((await send('/api/auth/me')).status, 200);
 });
 

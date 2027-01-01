@@ -34,7 +34,7 @@ h1, h2, h3, p { margin: 0; }
 .account-pill { display: flex; align-items: center; gap: 6px; min-width: 0; padding: 3px 6px; border: 1px solid var(--line); border-radius: 24px; font-size: 13px; }
 .account-pill strong, .switcher strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .account-pill small { color: var(--muted); }
-.provider-badge, .switcher svg { flex: none; }
+.switcher svg { flex: none; }
 .switcher { min-width: 0; }
 .switcher { position: relative; white-space: nowrap; }
 .switcher select, .status-pill select { position: absolute; inset: 0; width: 100%; opacity: 0; }
@@ -132,14 +132,9 @@ h1, h2, h3, p { margin: 0; }
 .dialog p, .dialog h2 { overflow-wrap: anywhere; }
 .dialog form { display: grid; gap: 12px; }
 .dialog-actions { justify-content: flex-end; margin-top: 9px; }
-.auth-options { display: grid; gap: 8px; }
-.auth-options .button { justify-content: flex-start; min-height: 44px; }
 .preview-inbox { padding: 8px 10px; border: 1px dashed #d7a276; border-radius: 8px; background: #fff2da; color: #714421; font-size: 13px; }
 .preview-inbox strong { font-variant-numeric: tabular-nums; letter-spacing: .08em; }
 .email-actions { flex-wrap: wrap; }
-.auth-setup { margin-top: 14px; color: var(--muted); font-size: 13px; }
-.auth-setup summary { cursor: pointer; }
-.auth-setup div { display: grid; gap: 3px; margin-top: 7px; overflow-wrap: anywhere; }
 .dialog label, .memory-field label { display: block; color: #4b3a31; font-weight: 700; font-size: 13px; }
 .dialog input, .dialog select, .dialog textarea, .memory-field textarea { width: 100%; display: block; background: #fffefa; font-weight: 400; border: 1px solid #dfd2c6; border-radius: 7px; padding: 8px; margin-top: 5px; color: #2c241f; }
 .dialog textarea, .memory-field textarea { resize: vertical; }
