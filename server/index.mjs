@@ -231,8 +231,7 @@ export function createApp(file, storage = localStorage(file ?? localFile())) {
   mountCheckins(app, { storage, getState, commit, reject, clean, clock, emptyReactions, canView, canParticipate });
   mountUploads(app, storage, (url, actor) => {
     const state = getState();
-    const item = state.checkins.find((checkin) => checkin.photoUrl === url);
-    if (item) return canView(groupFor(item.groupId), actor);
+    if (state.checkins.some((checkin) => checkin.photoUrl === url && canView(groupFor(checkin.groupId), actor))) return true;
     const group = state.groups.find((item) => item.imageUrl === url);
     if (group) return canView(group, actor);
     if (state.goals.some((goal) => goal.photoUrl === url && canView(groupFor(goal.groupId), actor))) return true;

@@ -9,7 +9,7 @@ const goalPhotoRequest = (req) => (
 );
 export const uploadRequest = (req) => (
   goalPhotoRequest(req) ||
-  (req.method === 'POST' && /^\/api\/(?:checkins|groups|auth\/email\/signup)\/?$/i.test(req.path)) ||
+  (req.method === 'POST' && /^\/api\/(?:checkins(?:\/quick)?|groups|auth\/email\/signup)\/?$/i.test(req.path)) ||
   (req.method === 'PATCH' && /^\/api\/(?:profile|groups\/[^/]+)\/?$/i.test(req.path))
 );
 

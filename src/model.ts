@@ -19,7 +19,7 @@ export type Goal = {
 };
 export type CheckinComment = { id: string; authorId: string; text: string; createdAt: string };
 export type Checkin = {
-  id: string; groupId: string; authorId: string; goalId?: string; title: string; notes: string;
+  id: string; groupId: string; authorId: string; goalId?: string; goalIds?: string[]; batchId?: string; title: string; notes: string;
   photoUrl?: string; effortMinutes?: number; createdAt: string; reactions: Record<Cheer, number>; comments: CheckinComment[];
 };
 export type UnexpectedMoment = { id: string; groupId: string; year: number; text: string };

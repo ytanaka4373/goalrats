@@ -312,7 +312,7 @@ function App() {
           {unavailable ? <div className="empty"><BookOpen size={28} /><h1>Group unavailable</h1><button className="button outline" onClick={() => navigate('feed')}>Browse Social Feed</button></div>
           : isAdminView ? <AdminMetrics key={active} active={active} />
           : isCheckin ? <GoalCheckins key={active} goals={myGoals} groups={myGroups} checkins={myCheckins.filter((entry) => myGroupsById.has(entry.groupId))}
-            active={active} mutate={mutate} onSaved={() => setToast({ text: 'Check-in posted.' })} onSignIn={() => setSignInOpen(true)} onGoals={() => navigate('home')} />
+            active={active} mutate={mutate} onSaved={() => setToast({ text: 'Check-in posted.' })} onSignIn={() => setSignInOpen(true)} onGroup={() => navigate('feed')} />
           : isFeed ? <>
             <div className="feed-composer">
               <button className="button primary" disabled={!myGroups.length} onClick={() => setModal({ kind: 'pick-group' })}><Plus size={18} /> Log Check-in</button>

@@ -704,6 +704,58 @@ test('Removing a group or member clears their group check-ins, comments and phot
   assert.deepEqual(deleted.checkins, posted.checkins.filter((checkin) => checkin.groupId !== 'college'));
 });
 
+test('Quick check-in writes one post per eligible group, links its goals, and shares a photo safely', async (t) => {
+  const state = seed();
+  const template = state.groups[0];
+  const goal = state.goals[0];
+  state.groups.push(
+    { ...template, id: 'qa-a', visibility: 'private', memberIds: ['yuki', 'maya'] },
+    { ...template, id: 'qa-b', visibility: 'private', memberIds: ['yuki', 'kenji'] },
+    { ...template, id: 'qa-hidden', visibility: 'private', memberIds: ['kenji'] },
+  );
+  state.goals.push(
+    { ...goal, id: 'qa-run', groupId: 'qa-a', title: 'Run to the café', authorId: 'yuki' },
+    { ...goal, id: 'qa-run-copy', groupId: 'qa-b', title: 'RUN  to the CAFE\u0301', authorId: 'yuki' },
+    { ...goal, id: 'qa-run-hidden', groupId: 'qa-hidden', title: 'Run to the café', authorId: 'yuki' },
+    { ...goal, id: 'qa-read', groupId: 'qa-a', title: 'Read 2 books', authorId: 'yuki' },
+    { ...goal, id: 'qa-friend', groupId: 'qa-a', title: 'Paint 3 cards', authorId: 'maya' },
+  );
+  const { call, url, file } = await setup(t, state);
+  const quick = (body) => call('/checkins/quick', 'POST', body);
+  for (const bad of [{}, { goalIds: 'qa-run' }, { goalIds: ['qa-run', 'qa-friend'] }, { goalIds: ['qa-run-hidden'] },
+    { groupId: 'qa-hidden' }, { goalIds: ['qa-run'], groupId: 'qa-a' }, { groupId: 'qa-a', effortMinutes: 0 },
+    { groupId: 'qa-a', notes: 1 }, { groupId: 'qa-a', photo: 'invalid' }]) {
+    assert.equal((await quick(bad))[0], 400);
+  }
+  assert.equal((await quick({ groupId: 'qa-a', authorId: 'maya' }))[0], 403);
+  assert.equal((await call('/state'))[1].checkins.length, state.checkins.length);
+  const [posted, result] = await quick({ goalIds: ['qa-run', 'qa-read', 'qa-run-copy'],
+    notes: ' Before work ', effortMinutes: 30, photo });
+  assert.equal(posted, 200);
+  const [a, b] = result.checkins.slice(-2);
+  assert.deepEqual([[a.groupId, a.title, a.goalIds], [b.groupId, b.title, b.goalIds]],
+    [['qa-a', 'Quick check-in', ['qa-run', 'qa-read']], ['qa-b', 'RUN  to the CAFE\u0301', ['qa-run-copy']]]);
+  assert.ok(a.batchId);
+  assert.deepEqual([a.batchId, a.effortMinutes, a.notes, a.photoUrl], [b.batchId, b.effortMinutes, b.notes, b.photoUrl]);
+  assert.deepEqual([b.effortMinutes, b.notes], [30, 'Before work']);
+  assert.match(b.photoUrl, /^\/uploads\//);
+  assert.equal(JSON.parse(await readFile(file, 'utf8')).checkins.filter((item) => item.batchId === a.batchId).length, 2);
+  assert.equal((await fetch(url + a.photoUrl + '?as=kenji')).status, 200);
+  assert.equal((await fetch(url + a.photoUrl + '?as=sofia')).status, 404);
+  assert.equal((await call('/checkins/' + a.id, 'DELETE'))[0], 200);
+  assert.equal((await fetch(url + b.photoUrl + '?as=kenji')).status, 200);
+  assert.equal((await fetch(url + b.photoUrl + '?as=maya')).status, 404);
+  assert.equal((await call('/checkins/' + b.id, 'DELETE'))[0], 200);
+  assert.equal((await fetch(url + b.photoUrl)).status, 404);
+  const [general, generalResult] = await quick({ groupId: 'qa-a', effortMinutes: 15 });
+  assert.equal(general, 200);
+  assert.deepEqual([generalResult.checkins.at(-1).title, generalResult.checkins.at(-1).goalIds, generalResult.checkins.at(-1).effortMinutes],
+    ['Quick check-in', undefined, 15]);
+  const [increment, incrementResult] = await quick({ goalIds: ['qa-run'] });
+  assert.equal(increment, 200);
+  assert.deepEqual(incrementResult.checkins.slice(-2).map((item) => [item.goalIds, item.effortMinutes]), [[['qa-run'], undefined], [['qa-run-copy'], undefined]]);
+});
+
 test('Streaks count distinct UTC days through today or yesterday; leaderboard ranks by points then streak', () => {
   const entry = (day, authorId = 'a') => ({ authorId, createdAt: `2027-01-0${day}T13:00:00.000Z` });
   const now = Date.parse('2027-01-05T02:00:00.000Z');
@@ -718,21 +770,26 @@ test('Streaks count distinct UTC days through today or yesterday; leaderboard ra
   ]);
 });
 
-test('Goal effort sums logged minutes, distinct days and streaks; legacy logs still count toward effort activity', () => {
+test('Goal effort merges normalized shared goals and deduplicates each batch in totals and streaks', () => {
   const now = Date.parse('2026-03-02T02:00:00Z');
-  const goals = ['a', 'b', 'c', 'empty'].map((id) => ({ id, groupId: 'crew' }));
-  const entry = (goalId, createdAt, effortMinutes, groupId = 'crew') => ({ goalId, createdAt, effortMinutes, groupId });
+  const goals = ['a', 'b', 'c', 'empty'].map((id) => ({ id, groupId: 'crew', authorId: 'yuki', title: id === 'a' ? 'Café' : id, year: 2026 }));
+  goals.push({ ...goals[0], groupId: 'other', id: 'a-copy', title: ' CAFE\u0301 ' },
+    { ...goals[0], groupId: 'other', id: 'a-later', year: 2027 });
+  let nextId = 0;
+  const entry = (goalId, createdAt, effortMinutes, groupId = 'crew') => ({ id: String(++nextId), goalId, createdAt, effortMinutes, groupId });
   const entries = [
-    entry('a', '2026-03-02T01:20:00Z', 15), entry('a', '2026-03-01T01:00:00Z'),
+    { ...entry(undefined, '2026-03-02T01:20:00Z', 15), batchId: 'batch', goalIds: ['a', 'b'] }, entry('a', '2026-03-01T01:00:00Z'),
     entry('b', '2026-02-22T15:00:00Z', 10), entry('a', '2026-03-02T01:00:00Z', 15),
-    entry('c', '2026-01-31T15:00:00Z'), entry(undefined, '2026-02-28T01:00:00Z'),
+    entry('c', '2026-01-31T15:00:00Z'), entry(undefined, '2026-02-28T01:00:00Z', 5),
     entry('deleted', '2026-02-20T20:00:00Z', 99), entry('a', '2026-02-28T01:00:00Z', 99, 'other'),
+    { ...entry(undefined, '2026-03-02T01:20:00Z', 15, 'other'), batchId: 'batch', goalIds: ['a-copy'] },
   ];
-  const { byGoal, ...summary } = goalEffort(goals, entries, now);
-  assert.deepEqual(summary, { count: 8, streak: 3, totalEffort: 40, goalsThisWeek: 1, goalsThisMonth: 2 });
-  assert.deepEqual(byGoal.get('a'), { effortMinutes: 30, count: 3, activeDays: 2, streak: 2, share: 0.75, lastCheckin: '2026-03-02T01:20:00Z' });
-  assert.deepEqual(byGoal.get('empty'), { effortMinutes: 0, count: 0, activeDays: 0, streak: 0, share: 0, lastCheckin: undefined });
+  const { rows, ...summary } = goalEffort(goals, entries, now);
+  assert.deepEqual(summary, { count: 8, streak: 3, totalEffort: 243, shareByMinutes: true });
+  assert.deepEqual(rows.map((row) => row.copies.map(({ id }) => id)), [['a', 'a-copy'], ['b'], ['c'], ['empty'], ['a-later']]);
+  assert.deepEqual(rows[0], { copies: [goals[0], goals[4]], effortMinutes: 30, count: 3, streak: 2, share: 30 / 55 });
+  assert.deepEqual(rows[3], { copies: [goals[3]], effortMinutes: 0, count: 0, streak: 0, share: 0 });
   const legacy = goalEffort(goals, entries.map(({ effortMinutes, ...item }) => item), now);
-  assert.equal(legacy.byGoal.get('a').share, 3 / 5);
-  assert.equal(goalEffort([], [], now).byGoal.size, 0);
+  assert.equal(legacy.rows[0].share, 3 / 6);
+  assert.equal(goalEffort([], [], now).rows.length, 0);
 });

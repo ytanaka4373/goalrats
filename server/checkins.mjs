@@ -2,6 +2,7 @@ import express from 'express';
 import { randomUUID } from 'node:crypto';
 import { lstatSync } from 'node:fs';
 import { basename, join } from 'node:path';
+import { goalClusters } from '../src/shared-goals.mjs';
 
 const maxPhotoMB = () => process.env.VERCEL === '1' ? 3 : 5;
 export const photoError = () => `Choose a JPG, PNG, GIF, or WebP photo up to ${maxPhotoMB()} MB.`;
@@ -57,6 +58,52 @@ export function mountCheckins(app, { storage, getState, commit, reject, clean, c
     if (image) checkin.photoUrl = savePhoto(storage, image, id);
     try { commit({ ...state, checkins: [...state.checkins, checkin] }, res, image && 'photoCheckins'); }
     catch (error) { removePhoto(storage, checkin.photoUrl); throw error; }
+  });
+
+  app.post('/api/checkins/quick', (req, res) => {
+    const state = getState();
+    const actor = res.locals.actor;
+    const { goalIds = [], groupId, notes, photo, effortMinutes } = req.body ?? {};
+    if (req.body?.authorId && req.body.authorId !== actor) return reject(res, 'Use your active member to post.', 403);
+    if (!Array.isArray(goalIds) || goalIds.some((id) => typeof id !== 'string' || !id) ||
+      (notes !== undefined && (typeof notes !== 'string' || clean(notes).length > 2000)) ||
+      (effortMinutes !== undefined && (!Number.isInteger(effortMinutes) || effortMinutes < 1 || effortMinutes > 1440))) {
+      return reject(res, 'Check the selected goals, note, and minutes.');
+    }
+    const groups = new Set(state.groups.filter((group) => canParticipate(group, actor)).map(({ id }) => id));
+    const destinations = new Map();
+    if (goalIds.length) {
+      const mine = state.goals.filter((goal) => goal.authorId === actor && groups.has(goal.groupId));
+      const requested = new Set(goalIds);
+      if (groupId !== undefined || mine.filter((goal) => requested.has(goal.id)).length !== requested.size) {
+        return reject(res, 'Choose only your own goals in groups you belong to.');
+      }
+      for (const cluster of goalClusters(mine)) {
+        if (!cluster.some((goal) => requested.has(goal.id))) continue;
+        for (const goal of cluster) {
+          if (!destinations.has(goal.groupId)) destinations.set(goal.groupId, []);
+          destinations.get(goal.groupId).push(goal);
+        }
+      }
+    } else {
+      if (!groups.has(groupId)) return reject(res, 'Choose a group you belong to.');
+      destinations.set(groupId, []);
+    }
+    const image = photo == null ? null : decodePhoto(photo);
+    if (photo != null && !image) return reject(res, photoError());
+    const batchId = randomUUID();
+    const photoUrl = image ? savePhoto(storage, image, batchId) : undefined;
+    const createdAt = clock();
+    const entries = [...destinations].map(([groupId, goals]) => ({
+      id: randomUUID(), batchId, groupId, authorId: actor, createdAt,
+      title: goals.length === 1 ? goals[0].title.slice(0, 160).replace(/[\uD800-\uDBFF]$/u, '') : 'Quick check-in',
+      notes: clean(notes), reactions: emptyReactions(), comments: [],
+      ...(goals.length ? { goalIds: goals.map(({ id }) => id) } : {}),
+      ...(effortMinutes !== undefined ? { effortMinutes } : {}),
+      ...(photoUrl ? { photoUrl } : {}),
+    }));
+    try { commit({ ...state, checkins: [...state.checkins, ...entries] }, res, image && 'photoCheckins'); }
+    catch (error) { removePhoto(storage, photoUrl); throw error; }
   });
 
   const edit = (update) => (req, res) => {
