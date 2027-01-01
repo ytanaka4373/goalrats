@@ -161,6 +161,25 @@ input::placeholder, textarea::placeholder { color: #6f6055; opacity: 1; }
 .segmented { display: flex; gap: 4px; padding: 4px; background: #f1ebe3; border: 1px solid var(--line); border-radius: 8px; }
 .segmented button { flex: 1; display: flex; align-items: center; justify-content: center; gap: 6px; padding: 7px 5px; font-size: 12px; font-weight: 700; color: #605044; border-radius: 5px; }
 .segmented button[aria-pressed="true"] { background: #fffdfa; box-shadow: 0 1px 3px #39241317; color: var(--accent-dark); }
+.dashboard-toggle { min-width: 158px; }
+.dashboard-filters, .dashboard-actions, .goal-group-badges, .goal-group-picker { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
+.dashboard-filters { margin-bottom: 10px; }
+.dashboard-pill, .goal-group-badge, .goal-group-picker label { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--line); border-radius: 999px; background: #fffaf3; padding: 5px 10px; color: #453529; font-size: 12px; font-weight: 650; overflow-wrap: anywhere; }
+.dashboard-pill { min-height: 36px; }
+.dashboard-pill[aria-pressed="true"], .goal-group-picker label:has(input:checked) { border-color: #c7866b; background: #fae7dd; color: var(--accent-dark); }
+.dashboard-pill > span:last-child, .dashboard-progress { border-radius: 999px; padding: 2px 7px; background: #eee5d9; color: #605044; font-size: 11px; white-space: nowrap; }
+.dashboard-groups { display: grid; gap: 14px; }
+.dashboard-group { min-width: 0; padding: 14px; border: 1px solid var(--line); border-radius: 14px; }
+.dashboard-group-header { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; margin-bottom: 11px; }
+.dashboard-group-header h3 { display: flex; align-items: center; gap: 8px; font-size: 19px; overflow-wrap: anywhere; }
+.dashboard-actions { margin-left: auto; }
+.dashboard-progress { background: #e4eddf; color: #37563a; font-weight: 700; }
+.dashboard-empty { color: var(--muted); font-size: 13px; }
+.goal-group-badges { gap: 4px; color: var(--muted); font-size: 11px; }
+.goal-group-badge { font-size: 11px; padding: 3px 6px; }
+.dashboard-pill .group-photo, .goal-group-badge .group-photo, .goal-group-picker .group-photo { width: 20px; height: 20px; flex: none; }
+.goal-group-picker label { cursor: pointer; min-height: 36px; }
+.goal-group-picker input[type="checkbox"] { width: auto; margin: 0; accent-color: var(--accent-dark); }
 .icon-options { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 5px; }
 .dialog legend, .manage-members h3 { font-size: 13px; font-weight: 700; color: #4b3a31; }
 .icon-options button { display: grid; place-items: center; width: 42px; min-height: 42px; border-radius: 7px; border: 1px solid var(--line); color: var(--muted); }

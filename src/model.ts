@@ -27,4 +27,5 @@ export type State = { members: Member[]; groups: Group[]; goals: Goal[]; checkin
 export type Mutation = (path: string, method: string, body?: object) => Promise<State>;
 export const yearOptions = (state: State, ...extra: number[]) => [...new Set([2026, 2027, ...state.goals.map((goal) => goal.year), ...extra])].sort((a, b) => a - b);
 export const completion = (total: number, achieved: number) => total ? Math.round(achieved / total * 100) : 0;
-export const hasRolloverCopy = (goal: Goal, goals: Goal[]) => goal.status === 'rolled_over' && goals.some((item) => item.id === goal.rolloverId);
+export const hasRolloverCopy = (copies: Goal[], goals: Goal[]) =>
+  copies.some((goal) => goal.status === 'rolled_over' && goals.some((item) => item.id === goal.rolloverId));

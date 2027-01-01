@@ -1,20 +1,24 @@
 import { useState, type FormEvent } from 'react';
 import { List, PencilLine, Trash2, UserMinus } from 'lucide-react';
-import { Dialog, GroupIcon, groupIconOptions } from './components';
+import { Dialog, GroupIcon, GroupPicture, groupIconOptions } from './components';
 import { goalTitleLength, hasMeasurableTarget, MAX_GOAL_TITLE_LENGTH } from './goal-title.mjs';
 import { categories, type Category, type Goal, type Group, type Mutation, type State, type Visibility } from './model';
 import { PhotoField, photoPayload } from './photos';
 import { quickListEntries, quickListOverflow } from './quick-list.mjs';
+import { goalCopies } from './shared-goals.mjs';
 
 const okrSeparator = ' — ';
 
-export function GoalForm({ state, active, enforceAuthor, group, goal, year, mutate, onSaved, onClose }: {
-  state: State; active: string; enforceAuthor: boolean; group?: Group; goal?: Goal; year: number; mutate: Mutation; onSaved: (count: number, year: number, edited: boolean) => void; onClose: () => void;
+export function GoalForm({ state, active, enforceAuthor, group, defaultGroup, goal, year, mutate, onSaved, onClose }: {
+  state: State; active: string; enforceAuthor: boolean; group?: Group; defaultGroup?: string; goal?: Goal; year: number; mutate: Mutation; onSaved: (count: number, year: number, edited: boolean) => void; onClose: () => void;
 }) {
-  const groups = group ? [group] : state.groups.filter((item) => item.memberIds.includes(active));
-  const [groupId, setGroupId] = useState(goal?.groupId ?? groups[0]?.id ?? '');
-  const selectedGroup = groups.find((item) => item.id === groupId);
-  const chooseAuthor = !enforceAuthor && !selectedGroup?.accountOwned;
+  const groups = state.groups.filter((item) => item.memberIds.includes(active) && (!item.accountOwned || active.startsWith('account-')));
+  const [groupIds, setGroupIds] = useState(() => {
+    const initial = groups.find((item) => item.id === (defaultGroup || group?.id)) ?? groups[0];
+    return initial ? [initial.id] : [];
+  });
+  const selectedGroup = groups.find((item) => item.id === groupIds[0]);
+  const chooseAuthor = !enforceAuthor && groupIds.length === 1 && !selectedGroup?.accountOwned;
   const authors = state.members.filter((member) => selectedGroup?.memberIds.includes(member.id));
   const [author, setAuthor] = useState(goal?.authorId ?? (authors.some((member) => member.id === active) ? active : authors[0]?.id ?? ''));
   const [category, setCategory] = useState<Category>(goal?.category ?? 'Fun');
@@ -35,6 +39,13 @@ export function GoalForm({ state, active, enforceAuthor, group, goal, year, muta
   const measurable = hasMeasurableTarget(template ? keyResult : goalTitle);
   const longLine = quick ? quickListOverflow(entries) : undefined;
   const titles = quick ? entries.map((entry) => entry.title) : [goalTitle];
+  const shared = goal?.authorId === active && goalCopies(goal, state.goals.filter((item) => groups.some(({ id }) => id === item.groupId))).length > 1;
+
+  function toggleGroup(id: string) {
+    setGroupIds((previous) => previous.includes(id) ? previous.filter((item) => item !== id) : [...previous, id]);
+    setAuthor(active);
+    setError('');
+  }
 
   function toggleTemplate() {
     if (template) setTitle(goalTitle);
@@ -53,10 +64,15 @@ export function GoalForm({ state, active, enforceAuthor, group, goal, year, muta
     if (!titles.length || titles.some((item) => !item)) return setError('Write at least one goal.');
     if (quick ? longLine : longTitle) return;
     if (titles.length > 50) return setError('Add up to 50 goals at a time.');
+    if (titles.length * groupIds.length > 250) return setError('Choose fewer goals or groups (250 total copies per save).');
     setSaving(true);
     try {
-      if (goal) await mutate(`/goals/${goal.id}`, 'PATCH', { title: goalTitle, notes, category });
-      else await mutate(quick ? '/goals/bulk' : '/goals', 'POST', { groupId, authorId: chooseAuthor ? author : active, year: goalYear, category, titles, notes: quick ? '' : notes });
+      if (goal) await mutate(`/goals/${goal.id}`, 'PATCH', {
+        ...(goalTitle !== goal.title ? { title: goalTitle } : {}),
+        ...(notes !== goal.notes ? { notes } : {}),
+        ...(category !== goal.category ? { category } : {}),
+      });
+      else await mutate(quick ? '/goals/bulk' : '/goals', 'POST', { groupIds, authorId: group && chooseAuthor ? author : active, year: goalYear, category, titles, notes: quick ? '' : notes });
       onSaved(titles.length, goalYear, Boolean(goal));
       onClose();
     } catch (err) { setError((err as Error).message); }
@@ -70,16 +86,19 @@ export function GoalForm({ state, active, enforceAuthor, group, goal, year, muta
           <button type="button" aria-pressed={!quick} onClick={() => { setQuick(false); setError(''); }}><PencilLine size={16} /> Single Goal</button>
           <button type="button" aria-pressed={quick} onClick={() => { setQuick(true); setError(''); }}><List size={17} /> Quick List</button>
         </div>
+        <fieldset>
+          <legend>Groups</legend>
+          <div className="goal-group-picker">{groups.map((item) => <label key={item.id}>
+            <input type="checkbox" name="groupIds" value={item.id} checked={groupIds.includes(item.id)} onChange={() => toggleGroup(item.id)} />
+            <GroupPicture group={item} /> {item.name}
+          </label>)}</div>
+        </fieldset>
         <div className="form-grid">
-          <label>Group<select id="goal-group" name="groupId" value={groupId} required onChange={(e) => {
-            const next = groups.find((item) => item.id === e.target.value);
-            setGroupId(e.target.value);
-            setAuthor(next?.memberIds.includes(active) ? active : next?.memberIds[0] ?? '');
-          }}>{groups.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
           {group && chooseAuthor && <label>Writing for<select id="goal-author" name="authorId" value={author} required onChange={(e) => setAuthor(e.target.value)}>{authors.map((member) => <option key={member.id} value={member.id}>{member.name}</option>)}</select></label>}
           <label>Year<input id="goal-year" name="year" type="number" min="1900" max="9998" required value={goalYear || ''} onChange={(e) => setGoalYear(Number(e.target.value))} /></label>
         </div>
       </>}
+      {shared && <p className="field-hint">Title, category and status sync across groups. Notes stay in this group.</p>}
       {quick
         ? <div><label>Goals <span className="field-hint">One goal per line, up to {MAX_GOAL_TITLE_LENGTH} characters.</span><textarea id="goal-list" name="titles" className="ruled-input" rows={5} value={list} aria-invalid={Boolean(longLine)} aria-describedby={longLine ? 'goal-list-limit' : undefined} onChange={(e) => { setList(e.target.value); if (quickListEntries(e.target.value).length) setError(''); }} /></label>
           {longLine && <p id="goal-list-limit" className="error" role="status">Line {longLine.line}: {longLine.length} / {MAX_GOAL_TITLE_LENGTH} characters.</p>}</div>
@@ -98,7 +117,7 @@ export function GoalForm({ state, active, enforceAuthor, group, goal, year, muta
           <label>Notes <span className="optional">(optional)</span><textarea id="goal-notes" name="notes" rows={3} maxLength={2000} value={notes} onChange={(e) => setNotes(e.target.value)} /></label></>}
       <label>{quick ? 'Category for this list' : 'Category'}<select id="goal-category" name="category" value={category} onChange={(e) => setCategory(e.target.value as Category)}>{categories.map((item) => <option key={item}>{item}</option>)}</select></label>
       {error && <p role="alert" className="error">{error}</p>}
-      <div className="dialog-actions"><button type="button" className="button outline" onClick={onClose}>Cancel</button><button className="button primary" disabled={saving || !groupId || (quick ? Boolean(longLine) : longTitle)}>{saving ? 'Saving…' : goal ? 'Save changes' : quick ? `Add ${titles.length || ''} goal${titles.length === 1 ? '' : 's'}` : 'Add goal'}</button></div>
+      <div className="dialog-actions"><button type="button" className="button outline" onClick={onClose}>Cancel</button><button className="button primary" disabled={saving || (!goal && (!groupIds.length || groupIds.length > 50)) || (quick ? Boolean(longLine) : longTitle)}>{saving ? 'Saving…' : goal ? 'Save changes' : quick ? `Add ${titles.length || ''} goal${titles.length === 1 ? '' : 's'}` : 'Add goal'}</button></div>
     </form>
   </Dialog>;
 }

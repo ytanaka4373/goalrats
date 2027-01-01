@@ -219,8 +219,55 @@ try {
   await observe(`${canvas}.height === 1080`);
   await capture('annual-post');
   await download(1080, '-post.png');
+  console.log('Annual Recap: five sections, Canva link, downloaded PNGs 1080×1920 and 1080×1080');
+
+  await click(q('dialog button[aria-label="Close dialog"]'));
+  await click(named('My Goals', '.nav-rail button'));
+  const crew = 'section.dashboard-group[aria-label="Chrome Goal Crew"]';
+  const other = `section.dashboard-group[aria-label=${JSON.stringify(group)}]`;
+  await observe(q(crew));
+  await observe(`${q(other)}?.textContent.includes('No goals yet.')`);
+  await click(q(`${crew} button[aria-label^="Add goal to"]`));
+  const groupInput = (name) => `[...document.querySelectorAll('.goal-group-picker label')].find(label => label.textContent.trim() === ${JSON.stringify(name)})?.querySelector('input')`;
+  await observe(`${groupInput('Chrome Goal Crew')}?.checked && !${groupInput(group)}?.checked`);
+  await click(groupInput(group));
+  await capture('multi-group-picker');
+  const shared = 'Read 12 new books by December';
+  await fill('#goal-title', shared);
+  await click(named('Add goal', 'dialog button'));
+  const card = (container, title) => `[...document.querySelectorAll(${JSON.stringify(container + ' .goal-card')})].find(card => card.querySelector('h3').textContent === ${JSON.stringify(title)})`;
+  const firstCopy = card(crew, shared);
+  const secondCopy = card(other, shared);
+  await observe(`${firstCopy}?.querySelector('.goal-group-badges')?.textContent.includes(${JSON.stringify(group)}) && ${secondCopy}?.textContent.includes('Also in:')`);
+  if (mobile) await evaluate(`${q(other)}.scrollIntoView({ block: 'start', behavior: 'instant' })`);
+  await capture('my-goals-by-group');
+  await click(named('All goals', '.dashboard-toggle button'));
+  const unified = card('.goals-section', shared);
+  await observe(`${unified}?.querySelectorAll('.goal-group-badge').length === 2`);
+  assert.equal(await evaluate(`[...document.querySelectorAll('.goals-section .goal-card h3')].filter(el => el.textContent === ${JSON.stringify(shared)}).length`), 1);
+  await select(`${unified}?.querySelector('select[name="goal-status"]')`, 'achieved');
+  await observe(`${unified}?.querySelector('select[name="goal-status"]').value === 'achieved' && ${unified}?.classList.contains('goal-achieved')`);
+  if (mobile) await evaluate(`${unified}.scrollIntoView({ block: 'center', behavior: 'instant' })`);
+  await capture('my-goals-all');
+  await click(`${unified}.querySelector('.card-menu summary')`);
+  await click(`${unified}.querySelector('.card-menu[open] button')`);
+  const revisedShared = 'Read 15 new books by December';
+  await fill('#goal-title', revisedShared);
+  await click(named('Save changes', 'dialog button'));
+  await observe(`${card('.goals-section', revisedShared)}?.querySelectorAll('.goal-group-badge').length === 2`);
+  await click(named('By group', '.dashboard-toggle button'));
+  for (const container of [crew, other]) {
+    await observe(`${card(container, revisedShared)}?.classList.contains('goal-achieved')`);
+    await observe(`${q(container + ' .dashboard-progress')}?.textContent.startsWith('1 /')`);
+  }
+  const filter = `[...document.querySelectorAll('.dashboard-filters button')].find(button => button.textContent.includes(${JSON.stringify(group)}))`;
+  await click(filter);
+  await observe(`!${q(crew)} && ${q(other)} && ${filter}.getAttribute('aria-pressed') === 'true'`);
+  await click(q(`${other} button[aria-label^="Open "]`));
+  await observe(named(group, 'h1'));
+  await observe(`${card('.goals-section', revisedShared)}?.classList.contains('goal-achieved')`);
   assert.deepEqual(errors, []);
-  console.log('Annual Recap: five sections, Canva link, downloaded PNGs 1080×1920 and 1080×1080; no browser exceptions');
+  console.log('My Goals: group layout, filter, empty group, multi-group creation, unified badges, synced edit and status; no browser exceptions');
   console.log(`Chrome ${mobile ? 'mobile' : 'desktop'} evidence: ${destination}`);
 } finally {
   Date.now = now;

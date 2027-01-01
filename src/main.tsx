@@ -1,15 +1,16 @@
 import { StrictMode, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { Activity, BookOpen, CalendarDays, Camera, Check, ChevronDown, Circle, Clock3, Compass, Ellipsis, Flag, LayoutGrid, Newspaper, NotebookPen, Plus, Settings2, Share2, Sparkles, Target, Trophy, Users, X } from 'lucide-react';
+import { Activity, BookOpen, CalendarDays, Camera, Check, ChevronDown, Circle, Clock3, Compass, Ellipsis, Flag, Newspaper, NotebookPen, Plus, Settings2, Share2, Sparkles, Target, Trophy, Users, X } from 'lucide-react';
 import { ActivitySummary, CheckinFeed, CheckinForm, Leaderboard } from './activity';
 import { activeStreak } from './activity-stats.mjs';
 import { authRequest, ProfileDialog, ProviderIcon, providerNames, SignInDialog, type Auth } from './auth';
-import { Avatar, AvatarStack, Dialog, GroupIcon, GroupPicture, Reactions, RolloverDialog, StatusSelect, VisibilityBadge } from './components';
+import { Avatar, AvatarStack, Dialog, GroupPicture, Reactions, RolloverDialog, StatusSelect, VisibilityBadge } from './components';
 import { GoalForm, GroupForm, ManageGroup } from './forms';
 import { categories, completion, hasRolloverCopy, statuses, yearOptions, type Cheer, type Goal, type Group, type Mutation, type State, type Status } from './model';
 import { readView, storeView, viewUrl, yearFor, type GroupTab, type View } from './navigation';
 import { PhotoActor } from './photos';
 import { goalSheetSection, recapSections } from './recap-data.mjs';
+import { goalClusters } from './shared-goals.mjs';
 import { sessionHeaders } from './session';
 import { ShareCard, UnexpectedMomentEditor } from './share-card';
 import { Walkthrough } from './walkthrough';
@@ -24,7 +25,7 @@ async function request(active: string, path: string, method = 'GET', body?: obje
   return result;
 }
 
-type Modal = { kind: 'add' | 'group' | 'member' | 'manage' | 'pick-group' | 'profile' | 'share' | 'annual' } | { kind: 'edit' | 'delete'; goal: Goal } | { kind: 'checkin'; group: Group; goal?: Goal };
+type Modal = { kind: 'group' | 'member' | 'manage' | 'pick-group' | 'profile' | 'share' | 'annual' } | { kind: 'add'; groupId?: string } | { kind: 'edit' | 'delete'; goal: Goal } | { kind: 'checkin'; group: Group; goal?: Goal };
 const groupTabs = [
   { id: 'goals', label: 'Goals', Icon: NotebookPen },
   { id: 'checkins', label: 'Check-ins', Icon: Activity },
@@ -50,6 +51,7 @@ function App() {
   const isFeed = location === 'feed';
   const activeRef = useRef(active);
   const [groupFilter, setGroupFilter] = useState('');
+  const [dashboard, setDashboard] = useState<'grouped' | 'all'>('grouped');
   const [memberFilter, setMemberFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('');
@@ -213,26 +215,55 @@ function App() {
   const groupRolesEnforced = !auth.previewAllowed || Boolean(group?.accountOwned);
   const managesGroup = joined && (!groupRolesEnforced || group?.memberIds[0] === active);
   const members = state.members.filter((member) => group?.memberIds.includes(member.id));
-  const myGroups = state.groups.filter((item) => item.memberIds.includes(active));
+  const myGroups = state.groups.filter((item) => item.memberIds.includes(active) && (!item.accountOwned || Boolean(auth.user)));
+  const myGroupsById = new Map(myGroups.map((item) => [item.id, item]));
+  const myGoals = state.goals.filter((goal) => goal.authorId === active && myGroupsById.has(goal.groupId));
+  const clusters = goalClusters(myGoals);
+  const clustersById = new Map(clusters.flatMap((copies) => copies.map((goal) => [goal.id, copies] as const)));
+  const copiesOf = (goal: Goal) => clustersById.get(goal.id) ?? [goal];
+  const newest = (copies: Goal[]) => copies.reduce((best, goal) => goal.updatedAt > best.updatedAt ? goal : best);
   const discover = state.groups.filter((item) => item.visibility === 'public' && !item.memberIds.includes(active));
   const groupCheckins = group ? state.checkins.filter((item) => item.groupId === group.id) : [];
   const groupGoals = group ? state.goals.filter((item) => item.groupId === group.id) : [];
   const myCheckins = (group ? groupCheckins : state.checkins).filter((item) => item.authorId === active);
-  const matching = state.goals.filter((goal) => (group ? goal.groupId === group.id : goal.authorId === active) && (!year || year === goal.year));
-  const filtered = matching.filter((goal) => (!groupFilter || goal.groupId === groupFilter) &&
+  const matching = (group ? groupGoals : myGoals).filter((goal) => !year || year === goal.year);
+  const visibleGroupFilter = myGroupsById.has(groupFilter) ? groupFilter : '';
+  const filtered = matching.filter((goal) => (group || !visibleGroupFilter || goal.groupId === visibleGroupFilter) &&
     (!memberFilter || goal.authorId === memberFilter) && (!statusFilter || goal.status === statusFilter) && (!categoryFilter || goal.category === categoryFilter));
-  const achieved = filtered.filter((goal) => goal.status === 'achieved').length;
-  const progress = filtered.filter((goal) => goal.status === 'in_progress').length;
-  const percent = completion(filtered.length, achieved);
+  const byGroup = (goals: Goal[]) => {
+    const counts = new Map<string, Goal[]>();
+    for (const goal of goals) {
+      const items = counts.get(goal.groupId) ?? [];
+      items.push(goal);
+      counts.set(goal.groupId, items);
+    }
+    return counts;
+  };
+  const yearByGroup = byGroup(matching);
+  const filteredByGroup = byGroup(filtered);
+  const filteredIds = new Set(filtered.map(({ id }) => id));
+  const unified = clusters.flatMap((copies) => {
+    const visible = copies.filter((goal) => filteredIds.has(goal.id));
+    return visible.length ? [newest(visible)] : [];
+  });
+  const shown = group || dashboard === 'grouped' ? filtered : unified;
+  const achieved = shown.filter((goal) => goal.status === 'achieved').length;
+  const progress = shown.filter((goal) => goal.status === 'in_progress').length;
+  const percent = completion(shown.length, achieved);
   const years = yearOptions(state, ...(year ? [year] : []));
   const renderCard = (goal: Goal) => {
     const goalGroup = state.groups.find((item) => item.id === goal.groupId)!;
     const canReact = goalGroup.memberIds.includes(active);
     const canEdit = canReact && ((auth.previewAllowed && !goalGroup.accountOwned) || goal.authorId === active);
-    return <GoalCard key={goal.id} goal={goal} group={goalGroup} showGroup={!group} busy={busy} canEdit={canEdit} canReact={canReact}
+    const copies = copiesOf(goal);
+    const badges = group ? [] : copies.filter((item) => dashboard === 'all' || item.id !== goal.id)
+      .flatMap((item) => myGroupsById.get(item.groupId) ?? []);
+    return <GoalCard key={goal.id} goal={goal} showYear={!group && !year} badges={badges} alsoIn={dashboard === 'grouped'}
+      mixedStatus={!group && dashboard === 'all' && copies.some((item) => item.status !== goal.status)}
+      busy={busy} canEdit={canEdit} canReact={canReact}
     onCheckin={goal.authorId === active && goalGroup.memberIds.includes(active) ? () => setModal({ kind: 'checkin', group: goalGroup, goal }) : undefined}
     onStatus={(status) => {
-      if (status !== 'rolled_over' && hasRolloverCopy(goal, state.goals)) setRollover({ goal, status });
+      if (status !== 'rolled_over' && hasRolloverCopy(copies, state.goals)) setRollover({ goal, status });
       else void action(`/goals/${goal.id}`, 'PATCH', { status });
     }}
     onReaction={(emoji) => void action(`/goals/${goal.id}/reactions`, 'POST', { emoji })}
@@ -300,12 +331,12 @@ function App() {
               {group && joined && tab !== 'checkins' && <button className="button outline" onClick={() => setModal({ kind: 'checkin', group })}><Activity size={17} /> Log Check-in</button>}
               <button className="button outline share-button" onClick={() => setModal({ kind: 'share' })}><Share2 size={16} /> Share Card</button>
               {group && <button className="button outline recap-button" onClick={() => setModal({ kind: 'annual' })}><Trophy size={16} /> Annual Recap</button>}
-              {(!group || (joined && tab === 'goals')) && <button className="button primary" onClick={() => setModal({ kind: 'add' })} disabled={!group && !myGroups.length}><Plus size={19} /> Add Goal</button>}
+              {(!group || (joined && tab === 'goals')) && <button className="button primary" onClick={() => setModal({ kind: 'add', groupId: group?.id || visibleGroupFilter })} disabled={!group && !myGroups.length}><Plus size={19} /> Add Goal</button>}
             </div>
           </section>
           {group && !joined && <section className="join-banner"><button className="button primary" disabled={busy} onClick={() => void join(group)}>{!active || (group.accountOwned && !auth.user) ? 'Sign in to join' : 'Join group'}</button></section>}
           {!group && <section className="stats" aria-label="Goal summary">
-            <Stat icon={Target} label="Total goals" value={String(filtered.length)} tone="terracotta" />
+            <Stat icon={Target} label="Total goals" value={String(shown.length)} tone="terracotta" />
             <Stat icon={Check} label="Achieved" value={String(achieved)} tone="sage" />
             <Stat icon={Clock3} label="In progress" value={String(progress)} tone="amber" />
             <Stat icon={Flag} label="Completion" value={`${percent}%`} tone="indigo" />
@@ -318,18 +349,41 @@ function App() {
           {group && tab === 'checkins' && <CheckinFeed key={group.id} checkins={groupCheckins} members={members} goals={groupGoals} active={active} mutate={mutate} onLog={() => setModal({ kind: 'checkin', group })} />}
           {group && tab === 'leaderboard' && <Leaderboard members={members} goals={groupGoals} checkins={groupCheckins} />}
           {(!group || tab === 'goals') && <section className="goals-section" aria-label={group ? 'Group goals' : 'Your goals'}>
-            <div className="section-heading"><span className="section-count">{filtered.length} {filtered.length === 1 ? 'goal' : 'goals'}</span></div>
+            <div className="section-heading">
+              <span className="section-count">{shown.length} {shown.length === 1 ? 'goal' : 'goals'}</span>
+              {!group && <div className="segmented dashboard-toggle" role="group" aria-label="Goal layout">
+                <button aria-pressed={dashboard === 'grouped'} onClick={() => setDashboard('grouped')}>By group</button>
+                <button aria-pressed={dashboard === 'all'} onClick={() => setDashboard('all')}>All goals</button>
+              </div>}
+            </div>
+            {!group && myGroups.length > 0 && <div className="dashboard-filters" role="group" aria-label="Filter by group">
+              <button className="dashboard-pill" aria-pressed={!visibleGroupFilter} onClick={() => setGroupFilter('')}>All groups <span>{matching.length}</span></button>
+              {myGroups.map((item) => <button className="dashboard-pill" aria-pressed={visibleGroupFilter === item.id} key={item.id}
+                onClick={() => setGroupFilter(visibleGroupFilter === item.id ? '' : item.id)}><GroupPicture group={item} /> {item.name} <span>{yearByGroup.get(item.id)?.length ?? 0}</span></button>)}
+            </div>}
             <div className="filters">
               <label><CalendarDays size={16} /><select id="year-filter" name="year" aria-label="Year" value={year} onChange={(e) => setYear(Number(e.target.value))}>{years.map((item) => <option key={item}>{item}</option>)}{!group && <option value={0}>All years</option>}</select><ChevronDown size={13} /></label>
-              <label>{group ? <Users size={16} /> : <LayoutGrid size={16} />}
-                {group ? <select id="member-filter" name="member" aria-label="Member" value={memberFilter} onChange={(e) => setMemberFilter(e.target.value)}><option value="">All members</option>{members.map((member) => <option key={member.id} value={member.id}>{member.name}</option>)}</select>
-                  : <select id="group-filter" name="group" aria-label="Group" value={groupFilter} onChange={(e) => setGroupFilter(e.target.value)}><option value="">All groups</option>{myGroups.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select>}<ChevronDown size={13} />
-              </label>
+              {group && <label><Users size={16} /><select id="member-filter" name="member" aria-label="Member" value={memberFilter} onChange={(e) => setMemberFilter(e.target.value)}><option value="">All members</option>{members.map((member) => <option key={member.id} value={member.id}>{member.name}</option>)}</select><ChevronDown size={13} /></label>}
               <label><Circle size={15} /><select id="status-filter" name="status" aria-label="Status" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}><option value="">All statuses</option>{Object.entries(statuses).map(([item, label]) => <option key={item} value={item}>{label}</option>)}</select><ChevronDown size={13} /></label>
               <label><Compass size={16} /><select id="category-filter" name="category" aria-label="Category" value={categoryFilter} onChange={(e) => setCategoryFilter(e.target.value)}><option value="">All categories</option>{categories.map((item) => <option key={item}>{item}</option>)}</select><ChevronDown size={13} /></label>
             </div>
-            {filtered.length === 0 && <div className="empty"><BookOpen size={28} /><h3>{matching.length ? 'No goals match these filters.' : 'No goals for this year.'}</h3>{(group ? joined : myGroups.length > 0) && <button className="button outline" onClick={() => setModal({ kind: 'add' })}><Plus size={17} /> Add a goal</button>}</div>}
-            {!group ? <div className="goal-grid">{filtered.map(renderCard)}</div>
+            {filtered.length === 0 && (group || dashboard === 'all' || !myGroups.length) && <div className="empty"><BookOpen size={28} /><h3>{!group && !myGroups.length ? 'Join or create a group to add goals.' : matching.length ? 'No goals match these filters.' : year ? 'No goals for this year.' : 'No goals yet.'}</h3>{(group ? joined : myGroups.length > 0) && <button className="button outline" onClick={() => setModal({ kind: 'add', groupId: visibleGroupFilter })}><Plus size={17} /> Add a goal</button>}</div>}
+            {!group ? dashboard === 'all' ? <div className="goal-grid">{unified.map(renderCard)}</div>
+              : <div className="dashboard-groups">{myGroups.filter((item) => !visibleGroupFilter || item.id === visibleGroupFilter).map((item) => {
+                const total = yearByGroup.get(item.id) ?? [];
+                const goals = filteredByGroup.get(item.id) ?? [];
+                return <section className="dashboard-group notebook" key={item.id} aria-label={item.name}>
+                  <header className="dashboard-group-header">
+                    <h3><GroupPicture group={item} /> {item.name}</h3>
+                    <span className="dashboard-progress">{total.filter((goal) => goal.status === 'achieved').length} / {total.length} achieved</span>
+                    <div className="dashboard-actions">
+                      <button className="button outline small" onClick={() => navigate(item.id)} aria-label={`Open ${item.name}`}>Open group</button>
+                      <button className="button outline small" onClick={() => setModal({ kind: 'add', groupId: item.id })} aria-label={`Add goal to ${item.name}`}><Plus size={16} /> Add goal</button>
+                    </div>
+                  </header>
+                  {goals.length ? <div className="goal-grid">{goals.map(renderCard)}</div> : <p className="dashboard-empty">{total.length ? 'No goals match these filters.' : 'No goals yet.'}</p>}
+                </section>;
+              })}</div>
               : <div className="member-sheets">{members.map((member) => {
                 const goals = filtered.filter((item) => item.authorId === member.id);
                 return goals.length > 0 && <section className="member-sheet notebook" key={member.id}><header><Avatar member={member} /><h3 className="handwritten">Metas {year} — {member.name}</h3><span>{goals.length} {goals.length === 1 ? 'goal' : 'goals'}</span></header><div className="goal-grid">{goals.map(renderCard)}</div></section>;
@@ -341,10 +395,10 @@ function App() {
     </div>
     {signInOpen && <SignInDialog providers={auth.providers} emailDelivery={auth.emailDelivery} previewAllowed={auth.previewAllowed} onClose={() => setSignInOpen(false)} onSignIn={switchSession} />}
     {modal?.kind === 'profile' && <ProfileDialog member={current} mutate={mutate} onClose={() => setModal(undefined)} />}
-    {(modal?.kind === 'add' || modal?.kind === 'edit') && <GoalForm active={active} enforceAuthor={!auth.previewAllowed} state={state} group={group} year={year || 2026} goal={modal.kind === 'edit' ? modal.goal : undefined} mutate={mutate} onSaved={goalSaved} onClose={() => setModal(undefined)} />}
+    {(modal?.kind === 'add' || modal?.kind === 'edit') && <GoalForm active={active} enforceAuthor={!auth.previewAllowed} state={state} group={group} defaultGroup={modal.kind === 'add' ? modal.groupId : undefined} year={year || 2026} goal={modal.kind === 'edit' ? modal.goal : undefined} mutate={mutate} onSaved={goalSaved} onClose={() => setModal(undefined)} />}
     {(modal?.kind === 'group' || modal?.kind === 'member') && <GroupForm state={state} active={active} group={modal.kind === 'member' ? group : undefined} mutate={mutate} onCreated={navigate} onClose={() => setModal(undefined)} />}
     {modal?.kind === 'delete' && <Dialog title="Delete this goal?" onClose={() => { setError(''); setModal(undefined); }}>
-      <p>“{modal.goal.title}” will be permanently deleted.</p>
+      <p>“{modal.goal.title}” will be permanently deleted{copiesOf(modal.goal).length > 1 ? ` from ${myGroupsById.get(modal.goal.groupId)?.name} only` : ''}.</p>
       {error && <p role="alert" className="error">{error}</p>}
       <div className="dialog-actions"><button className="button outline" onClick={() => { setError(''); setModal(undefined); }}>Cancel</button><button className="button primary" disabled={busy} onClick={async () => { if (await action(`/goals/${modal.goal.id}`, 'DELETE')) setModal(undefined); }}>Delete goal</button></div>
     </Dialog>}
@@ -365,9 +419,9 @@ function App() {
       await action(`/goals/${goal.id}`, 'PATCH', { status, undoRollover: decision });
       setRollover(undefined);
     }} />}
-    {walk && group && <Walkthrough group={group} year={year} editorId={groupRolesEnforced ? active : undefined} members={members} goals={matching} allGoals={state.goals} mutate={mutate} onClose={() => setWalk(false)} onAddGoal={() => { setWalk(false); setModal({ kind: 'add' }); }} onNextYear={() => { setYear(year + 1); setWalk(false); }} onAnnualRecap={() => setModal({ kind: 'annual' })} />}
-    {modal?.kind === 'share' && <ShareCard name={group?.name ?? current.name} period={year ? String(year) : 'All years'}
-      sections={[goalSheetSection(matching, activeStreak(myCheckins))]} onClose={() => setModal(undefined)} />}
+    {walk && group && <Walkthrough group={group} year={year} editorId={groupRolesEnforced ? active : undefined} members={members} goals={matching} allGoals={state.goals} copiesOf={copiesOf} mutate={mutate} onClose={() => setWalk(false)} onAddGoal={() => { setWalk(false); setModal({ kind: 'add' }); }} onNextYear={() => { setYear(year + 1); setWalk(false); }} onAnnualRecap={() => setModal({ kind: 'annual' })} />}
+    {modal?.kind === 'share' && <ShareCard name={group?.name ?? current?.name ?? 'My Goals'} period={year ? String(year) : 'All years'}
+      sections={[goalSheetSection(group ? matching : clusters.filter((copies) => !year || copies[0].year === year).map(newest), activeStreak(myCheckins))]} onClose={() => setModal(undefined)} />}
     {modal?.kind === 'annual' && group && <ShareCard name={group.name} period={String(year)}
       sections={recapSections(group.id, year, state)} onClose={() => setModal(undefined)}
       unexpectedEditor={joined ? <UnexpectedMomentEditor save={async (text) => { await mutate(`/groups/${group.id}/unexpected-moments`, 'POST', { year, text }); }} /> : undefined} />}
@@ -381,15 +435,17 @@ function Stat({ icon: Icon, label, value, tone }: { icon: typeof Target; label: 
   return <div className="stat"><span className={`stat-icon ${tone}`}><Icon size={21} /></span><div><span>{label}</span><strong>{value}</strong></div></div>;
 }
 
-function GoalCard({ goal, group, showGroup, busy, canEdit, canReact, onEdit, onDelete, onStatus, onReaction, onCheckin }: {
-  goal: Goal; group: Group; showGroup: boolean; busy: boolean; canEdit: boolean; canReact: boolean; onEdit: () => void; onDelete: () => void;
+function GoalCard({ goal, showYear, badges, alsoIn, mixedStatus, busy, canEdit, canReact, onEdit, onDelete, onStatus, onReaction, onCheckin }: {
+  goal: Goal; showYear: boolean; badges: Group[]; alsoIn: boolean; mixedStatus: boolean; busy: boolean; canEdit: boolean; canReact: boolean; onEdit: () => void; onDelete: () => void;
   onStatus: (status: Status) => void; onReaction: (emoji: Cheer) => void; onCheckin?: () => void;
 }) {
   return <article className={`goal-card category-${goal.category.toLowerCase()}${goal.status === 'achieved' ? ' goal-achieved' : ''}`}>
-    <div className="card-top"><div className="card-labels">{showGroup && <span className="card-group"><GroupIcon icon={group.emoji} size={14} /> {group.name} · {goal.year}</span>}<span className="category-tag">{goal.category}</span></div>
+    <div className="card-top"><div className="card-labels">{showYear && <span className="card-group">{goal.year}</span>}<span className="category-tag">{goal.category}</span></div>
       {canEdit && <details className="card-menu"><summary className="icon-button" aria-label={`Actions for ${goal.title}`}><Ellipsis size={21} /></summary><div><button onClick={(e) => { e.currentTarget.closest('details')?.removeAttribute('open'); onEdit(); }}>Edit goal</button><button onClick={(e) => { e.currentTarget.closest('details')?.removeAttribute('open'); onDelete(); }}>Delete goal</button></div></details>}
     </div>
     <h3>{goal.title}</h3>
+    {badges.length > 0 && <div className="goal-group-badges">{alsoIn && <span>Also in:</span>}{badges.map((item) => <span className="goal-group-badge" key={item.id}><GroupPicture group={item} /> {item.name}</span>)}</div>}
+    {mixedStatus && <p className="field-hint">Status differs by group.</p>}
     {goal.notes && <p className="goal-notes">{goal.notes}</p>}
     <div className="card-bottom"><StatusSelect status={goal.status} title={goal.title} disabled={busy || !canEdit} onChange={onStatus} />
       <Reactions item={goal} disabled={busy || !canReact} onReaction={onReaction} />

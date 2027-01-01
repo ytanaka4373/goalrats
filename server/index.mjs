@@ -8,6 +8,7 @@ import { decodePhoto, mountCheckins, mountUploads, removePhoto, savePhoto } from
 import { mountAuth } from './auth.mjs';
 import { mountSecurity, publicMode, uploadRequest } from './security.mjs';
 import { goalTitleLength, MAX_GOAL_TITLE_LENGTH } from '../src/goal-title.mjs';
+import { goalCopies } from '../src/shared-goals.mjs';
 
 const categories = ['Travel', 'Health', 'Career', 'Creative', 'Relationships', 'Money', 'Fun'];
 const statuses = ['not_started', 'in_progress', 'achieved', 'rolled_over'];
@@ -253,14 +254,21 @@ export function createApp(file = process.env.WISHBOOK_DATA_FILE || (process.env.
   });
 
   app.post(['/api/goals', '/api/goals/bulk'], (req, res) => {
-    const { groupId, authorId, year, category, notes, titles } = req.body ?? {};
-    const group = groupFor(groupId);
-    if (!editGroup(group, res)) return;
-    if ((publicMode() || group.accountOwned) && authorId !== res.locals.actor) return reject(res, 'Write goals as yourself.', 403);
-    if (!group?.memberIds.includes(authorId) || !validYear(year) || !categories.includes(category)) {
+    const { groupId, groupIds = [groupId], authorId, year, category, notes, titles } = req.body ?? {};
+    if (!Array.isArray(groupIds) || !groupIds.length || groupIds.length > 50 ||
+      groupIds.some((id) => typeof id !== 'string' || !id) || new Set(groupIds).size !== groupIds.length ||
+      (groupId !== undefined && (groupIds.length !== 1 || groupIds[0] !== groupId))) return reject(res, 'Choose up to 50 different groups.');
+    for (const id of groupIds) {
+      const group = groupFor(id);
+      if (!editGroup(group, res)) return;
+      if ((groupIds.length > 1 || publicMode() || group.accountOwned) && authorId !== res.locals.actor) return reject(res, 'Write goals as yourself.', 403);
+      if (!group.memberIds.includes(authorId)) return reject(res, 'Choose a group, member, year, and category.');
+    }
+    if (!validYear(year) || !categories.includes(category)) {
       return reject(res, 'Choose a group, member, year, and category.');
     }
     if (!Array.isArray(titles) || !titles.length || titles.length > 50) return reject(res, 'Enter 1–50 goals.');
+    if (titles.length * groupIds.length > 250) return reject(res, 'Choose fewer goals or groups (250 total copies per save).');
     for (const [index, title] of titles.entries()) {
       if (!clean(title)) return reject(res, `Enter a goal for item ${index + 1}.`);
       const length = goalTitleLength(title);
@@ -268,10 +276,10 @@ export function createApp(file = process.env.WISHBOOK_DATA_FILE || (process.env.
     }
     if (clean(notes).length > 2000) return reject(res, 'Keep notes to 2,000 characters or less.');
     const now = clock();
-    const goals = titles.map((title) => ({
+    const goals = groupIds.flatMap((groupId) => titles.map((title) => ({
       id: randomUUID(), groupId, authorId, year, category, title: clean(title), notes: clean(notes),
       status: 'not_started', reactions: emptyReactions(), createdAt: now, updatedAt: now,
-    }));
+    })));
     commit({ ...state, goals: [...state.goals, ...goals] }, res);
   });
 
@@ -287,31 +295,36 @@ export function createApp(file = process.env.WISHBOOK_DATA_FILE || (process.env.
       (category !== undefined && !categories.includes(category)) ||
       (status !== undefined && !statuses.includes(status))) return reject(res, 'Check the goal details and try again.');
     const now = clock();
-    const goal = { ...original, updatedAt: now,
-      ...(title !== undefined ? { title: clean(title) } : {}),
-      ...(notes !== undefined ? { notes: clean(notes) } : {}),
-      ...(yearEndNote !== undefined ? { yearEndNote: clean(yearEndNote) } : {}),
-      ...(category !== undefined ? { category } : {}),
-      ...(status !== undefined ? { status } : {}),
-    };
-    let goals = state.goals.map((item) => item === original ? goal : item);
-    if (original.status === 'rolled_over' && status && status !== 'rolled_over' && original.rolloverId) {
-      const copy = goals.find((item) => item.id === original.rolloverId);
-      if (copy && !['remove', 'keep'].includes(undoRollover)) return reject(res, 'Choose whether to keep or remove the next-year copy.', 409);
-      if (copy && undoRollover === 'remove') {
-        goals = goals.filter((item) => item !== copy);
-        delete goal.rolloverId;
-      } else if (!copy) delete goal.rolloverId;
+    const sharedEdit = title !== undefined || category !== undefined || status !== undefined;
+    const copies = sharedEdit && original.authorId === res.locals.actor
+      ? goalCopies(original, state.goals.filter((goal) => goal.authorId === original.authorId && canParticipate(groupFor(goal.groupId), res.locals.actor)))
+      : [original];
+    const goals = new Map(state.goals.map((goal) => [goal.id, goal]));
+    for (const current of copies) {
+      const goal = { ...current, updatedAt: now,
+        ...(title !== undefined ? { title: clean(title) } : {}),
+        ...(category !== undefined ? { category } : {}),
+        ...(status !== undefined ? { status } : {}),
+        ...(current === original && notes !== undefined ? { notes: clean(notes) } : {}),
+        ...(current === original && yearEndNote !== undefined ? { yearEndNote: clean(yearEndNote) } : {}),
+      };
+      if (current.status === 'rolled_over' && status && status !== 'rolled_over' && current.rolloverId) {
+        const copy = goals.get(current.rolloverId);
+        if (copy && !['remove', 'keep'].includes(undoRollover)) return reject(res, 'Choose whether to keep or remove the next-year copy.', 409);
+        if (copy && undoRollover === 'remove') goals.delete(copy.id);
+        if (!copy || undoRollover === 'remove') delete goal.rolloverId;
+      }
+      if (status === 'rolled_over' && !goals.has(goal.rolloverId)) {
+        if (!validYear(goal.year + 1)) return reject(res, 'This goal cannot be rolled into the next year.');
+        if (!validGoalTitle(goal.title)) return reject(res, `Shorten the goal to ${MAX_GOAL_TITLE_LENGTH} characters before rolling it over.`);
+        goal.rolloverId = randomUUID();
+        const { groupId, authorId, year, title, notes, category } = goal;
+        goals.set(goal.rolloverId, { id: goal.rolloverId, groupId, authorId, year: year + 1, title, notes, category,
+          status: 'not_started', reactions: emptyReactions(), createdAt: now, updatedAt: now });
+      }
+      goals.set(goal.id, goal);
     }
-    if (status === 'rolled_over' && !goals.some((item) => item.id === goal.rolloverId)) {
-      if (!validYear(goal.year + 1)) return reject(res, 'This goal cannot be rolled into the next year.');
-      if (!validGoalTitle(goal.title)) return reject(res, `Shorten the goal to ${MAX_GOAL_TITLE_LENGTH} characters before rolling it over.`);
-      goal.rolloverId = randomUUID();
-      const { groupId, authorId, year, title, notes, category } = goal;
-      goals.push({ id: goal.rolloverId, groupId, authorId, year: year + 1, title, notes, category,
-        status: 'not_started', reactions: emptyReactions(), createdAt: now, updatedAt: now });
-    }
-    commit({ ...state, goals }, res);
+    commit({ ...state, goals: [...goals.values()] }, res);
   });
 
   app.post('/api/goals/:id/reactions', (req, res) => {

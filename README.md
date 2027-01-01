@@ -14,8 +14,8 @@ npm start
 
 Open http://localhost:3000. The Express server serves both the frontend and API on `PORT` (default: `3000`). On first start it seeds `data/wishbook.json` with fictional groups and goals. Keep that directory on persistent storage if you need changes to survive a server replacement.
 
-- **My Goals** collects the acting member’s goals across groups. The **Acting as** menu lets you try a different friend’s view.
-- **Add Goal → Quick List** saves a batch of goals to one person, group, year, and category. Paste one goal per line; bullets and numbering are optional.
+- **My Goals** shows your goals across your groups. Filter by group or year, or choose **All goals** to see shared goals once. Goals with the same normalized title and year sync title, category, and status for the same author. Notes, check-ins, reactions, and deletions stay in their original groups.
+- Select one or more groups in **Add Goal**. **Quick List** saves a batch of goals with the same year and category to those groups. Paste one goal per line; bullets and numbering are optional.
 - Open a group and select **Start Year-End Walkthrough** to unfold goals one at a time, share a memory, mark progress, or roll a goal into the next year.
 - Open **Check-ins** in a group to post a small win with an optional photo, cheer, or comment. **Leaderboard** counts 10 points per check-in, 25 per achieved goal, and uses your active UTC-day streak to break ties.
 - Open **Social Feed** to browse check-ins across your groups and public groups. Use **Discover Public Groups** to preview or join a group. Join before posting check-ins, cheers, or comments there.

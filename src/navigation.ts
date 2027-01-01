@@ -19,7 +19,7 @@ function parseYear(value: string | null, location: string) {
 }
 
 export function yearFor(location: string, available: number[] = []) {
-  return parseYear(read(yearKey(location)), location) ?? (available.includes(2026) || !available.length ? 2026 : Math.min(...available));
+  return parseYear(read(yearKey(location)), location) ?? (location === 'home' ? 0 : available.includes(2026) || !available.length ? 2026 : Math.min(...available));
 }
 
 export function readView(): View {
@@ -28,7 +28,7 @@ export function readView(): View {
   const source = explicit ? query : new URLSearchParams(read(key) ?? '');
   const location = source.get('view') === 'feed' ? 'feed' : source.get('group') || defaults.location;
   const tab = source.get('tab');
-  return { location, active: source.get('as') || defaults.active, year: parseYear(source.get('year'), location) ?? defaults.year,
+  return { location, active: source.get('as') || defaults.active, year: parseYear(source.get('year'), location) ?? (location === 'home' ? 0 : defaults.year),
     tab: location !== 'home' && location !== 'feed' && (tab === 'checkins' || tab === 'leaderboard') ? tab : 'goals' };
 }
 

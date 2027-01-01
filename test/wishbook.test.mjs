@@ -434,6 +434,65 @@ test('Artwork decorates built-in demo accounts only without rewriting data or ov
   assert.equal(again.groups.find(({ id }) => id === 'book-club').imageUrl, undefined);
 });
 
+test('Creating goals in multiple groups is atomic and preserves distinct group copies', async (t) => {
+  const { call } = await setup(t);
+  const [, before] = await call('/state');
+  const input = { groupIds: ['college', 'runners'], authorId: 'yuki', year: 2026, category: 'Fun', titles: ['Try 3 new recipes', 'Read 12 books'] };
+  for (const [change, code] of [
+    [{ groupIds: [] }, 400], [{ groupIds: ['college', 'college'] }, 400], [{ groupIds: ['college', 'missing'] }, 404],
+    [{ groupIds: ['college', 'builders'] }, 403], [{ authorId: 'maya' }, 403],
+    [{ titles: ['Good title', 'x'.repeat(145)] }, 400],
+  ]) assert.equal((await call('/goals/bulk', 'POST', { ...input, ...change }))[0], code);
+  assert.deepEqual((await call('/state'))[1].goals, before.goals);
+  const [code, after] = await call('/goals/bulk', 'POST', input);
+  assert.equal(code, 200);
+  const added = after.goals.slice(before.goals.length);
+  assert.equal(new Set(added.map(({ id }) => id)).size, 4);
+  assert.deepEqual(added.map(({ groupId, title }) => [groupId, title]),
+    input.groupIds.flatMap((id) => input.titles.map((title) => [id, title])));
+});
+
+test('Matching goals sync title, category and status without copying group-specific data', async (t) => {
+  const input = { authorId: 'yuki', year: 2026, category: 'Fun', titles: ['Write a café guide'] };
+  const state = seed();
+  const { call } = await setup(t, state);
+  async function add(groupId, changes) {
+    const [code, result] = await call('/goals', 'POST', { ...input, groupId, ...changes });
+    assert.equal(code, 200);
+    return result.goals.at(-1);
+  }
+  const college = await add('college', { notes: 'College-only notes' });
+  const duplicate = await add('college', {});
+  const runners = await add('runners', { titles: ['WRITE   A CAFE\u0301 GUIDE'], notes: 'Runners-only notes' });
+  const anotherYear = await add('tokyo', { year: 2027 });
+  const anotherAuthor = await add('college', { authorId: 'maya' });
+  const update = (id, body) => call('/goals/' + id, 'PATCH', body);
+  const [status, result] = await update(college.id, { title: 'Write 12 café guides', category: 'Creative', status: 'achieved', notes: 'New local notes', yearEndNote: 'Local memory' });
+  assert.equal(status, 200);
+  const find = (snapshot, id) => snapshot.goals.find((goal) => goal.id === id);
+  assert.equal(find(result, college.id).notes, 'New local notes');
+  const shared = find(result, runners.id);
+  assert.equal(shared.title, 'Write 12 café guides');
+  assert.equal(shared.status, 'achieved');
+  assert.equal(shared.category, 'Creative');
+  assert.equal(shared.notes, 'Runners-only notes');
+  assert.equal(shared.yearEndNote, undefined);
+  for (const goal of [duplicate, anotherYear, anotherAuthor]) assert.deepEqual(find(result, goal.id), goal);
+  const [rollover, rolled] = await update(runners.id, { status: 'rolled_over' });
+  assert.equal(rollover, 200);
+  for (const goal of [college, runners]) {
+    const copy = find(rolled, find(rolled, goal.id).rolloverId);
+    assert.equal(copy.groupId, goal.groupId);
+    assert.equal(copy.year, 2027);
+  }
+  assert.equal((await update(college.id, { status: 'in_progress' }))[0], 409);
+  assert.deepEqual((await call('/state'))[1].goals, rolled.goals);
+  const [undo, undone] = await update(college.id, { status: 'in_progress', undoRollover: 'remove' });
+  assert.equal(undo, 200);
+  assert.equal(undone.goals.length, rolled.goals.length - 2);
+  assert.equal(find(undone, runners.id).status, 'in_progress');
+});
+
 test('A goal status, memory, reaction, and edit persist; rollover copies once', async (t) => {
   const { call } = await setup(t);
   const [code, result] = await call('/goals/seed-2', 'PATCH', { status: 'rolled_over', yearEndNote: 'Ran ten miles together.' });

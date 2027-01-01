@@ -3,8 +3,8 @@ import { ArrowLeft, ArrowRight, Check, ChevronLeft, ChevronRight, Circle, Clock3
 import { Avatar, AvatarStack, GroupIcon, Reactions, RolloverDialog } from './components';
 import { completion, hasRolloverCopy, statuses, type Cheer, type Goal, type Group, type Member, type Mutation, type Status } from './model';
 
-export function Walkthrough({ group, members, goals, allGoals, year, editorId, mutate, onClose, onNextYear, onAddGoal, onAnnualRecap }: {
-  group: Group; members: Member[]; goals: Goal[]; allGoals: Goal[]; year: number; editorId?: string; mutate: Mutation; onClose: () => void; onNextYear: () => void; onAddGoal: () => void; onAnnualRecap: () => void;
+export function Walkthrough({ group, members, goals, allGoals, copiesOf, year, editorId, mutate, onClose, onNextYear, onAddGoal, onAnnualRecap }: {
+  group: Group; members: Member[]; goals: Goal[]; allGoals: Goal[]; copiesOf: (goal: Goal) => Goal[]; year: number; editorId?: string; mutate: Mutation; onClose: () => void; onNextYear: () => void; onAddGoal: () => void; onAnnualRecap: () => void;
 }) {
   const [stage, setStage] = useState<'intro' | 'review' | 'recap'>('intro');
   const [shuffle, setShuffle] = useState(false);
@@ -107,7 +107,7 @@ export function Walkthrough({ group, members, goals, allGoals, year, editorId, m
   }
 
   function setStatus(status: Status) {
-    if (goal && status !== 'rolled_over' && hasRolloverCopy(goal, allGoals)) setUndoStatus(status);
+    if (goal && status !== 'rolled_over' && hasRolloverCopy(copiesOf(goal), allGoals)) setUndoStatus(status);
     else void save(status);
   }
 
