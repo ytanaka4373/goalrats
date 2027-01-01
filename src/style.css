@@ -146,6 +146,15 @@ input::placeholder, textarea::placeholder { color: #6f6055; opacity: 1; }
 .optional, .field-hint { font-weight: 400; color: var(--muted); font-size: 12px; }
 .field-hint { display: block; margin-top: 4px; }
 .dialog .ruled-input { line-height: 24px; background: repeating-linear-gradient(transparent 0 23px, #d9c7b675 23px 24px) 0 8px, #fff9eb; }
+.goal-title-status { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; color: var(--muted); font-size: 12px; }
+.goal-template-toggle { color: var(--accent-dark); text-decoration: underline; min-height: 36px; }
+.goal-template-toggle[aria-pressed="true"] { font-weight: 700; }
+.goal-title-status .measurable { color: #3e6042; }
+.goal-title-preview { color: var(--muted); font-size: 13px; margin-top: 4px; }
+.title-counter { margin-left: auto; font-variant-numeric: tabular-nums; }
+.title-counter.near { color: #83500a; font-weight: 700; }
+.title-counter.over { color: #9d2d26; font-weight: 700; }
+.goal-title-fields input[aria-invalid="true"], #goal-list[aria-invalid="true"] { border-color: #9d2d26; }
 .segmented { display: flex; gap: 4px; padding: 4px; background: #f1ebe3; border: 1px solid var(--line); border-radius: 8px; }
 .segmented button { flex: 1; display: flex; align-items: center; justify-content: center; gap: 6px; padding: 7px 5px; font-size: 12px; font-weight: 700; color: #605044; border-radius: 5px; }
 .segmented button[aria-pressed="true"] { background: #fffdfa; box-shadow: 0 1px 3px #39241317; color: var(--accent-dark); }

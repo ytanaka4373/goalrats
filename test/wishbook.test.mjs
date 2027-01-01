@@ -7,7 +7,8 @@ import { test } from 'node:test';
 import { createApp } from '../server/index.mjs';
 import { seed } from '../server/seed.mjs';
 import { activeStreak, rankMembers } from '../src/activity-stats.mjs';
-import { parseQuickList, quickListEntries } from '../src/quick-list.mjs';
+import { goalTitleLength, hasMeasurableTarget } from '../src/goal-title.mjs';
+import { parseQuickList, quickListEntries, quickListOverflow } from '../src/quick-list.mjs';
 
 async function setup(t, existing) {
   const dir = await mkdtemp(join(tmpdir(), 'wishbook-test-'));
@@ -216,6 +217,69 @@ test('Bulk creation is atomic, validates empty or invalid input, and persists UT
   await once(reloaded, 'listening');
   const fresh = await fetch(`http://127.0.0.1:${reloaded.address().port}/api/state`).then((response) => response.json());
   assert.deepEqual(fresh, result);
+});
+
+test('Goal law counts visible characters, checks actual Quick List line numbers, and nudges only on targets', () => {
+  const title = '👩🏾‍💻'.repeat(144);
+  assert.equal(goalTitleLength(`  ${title}  `), 144);
+  assert.equal(goalTitleLength('e\u0301'), 1);
+  assert.equal(goalTitleLength(''), 0);
+  assert.equal(quickListOverflow(quickListEntries(`1. ${title}\n\n- Read 4 books`)), undefined);
+  assert.deepEqual(quickListOverflow(quickListEntries(`1. ${title}\n\n- ${title}a`)), { line: 3, length: 145 });
+  assert.equal(quickListOverflow([]), undefined);
+  assert.equal(hasMeasurableTarget('Run 21K by Oct'), true);
+  assert.equal(hasMeasurableTarget('Finish by Oct'), true);
+  assert.equal(hasMeasurableTarget('Read ٣ books'), true);
+  assert.equal(hasMeasurableTarget('Learn to paint by practicing'), false);
+  assert.equal(hasMeasurableTarget(''), false);
+});
+
+test('Single create, bulk and edits accept 144 characters and reject 145 without partial saves', async (t) => {
+  const legacy = seed();
+  legacy.goals[0].title = 'L'.repeat(150);
+  const { call, file } = await setup(t, legacy);
+  const details = { groupId: 'college', authorId: 'yuki', year: 2026, category: 'Fun' };
+  const exact = 'é'.repeat(144);
+  const tooLong = exact + 'a';
+  const [tooLongCode] = await call('/goals', 'POST', { ...details, titles: [tooLong] });
+  assert.equal(tooLongCode, 400);
+  const [singleCode, single] = await call('/goals', 'POST', { ...details, titles: [` ${exact} `] });
+  assert.equal(singleCode, 200);
+  const goal = single.goals.at(-1);
+  assert.equal(goal.title, exact);
+  assert.equal((await call('/goals/bulk', 'POST', { ...details, titles: [] }))[0], 400);
+  const [badBulkCode, badBulk] = await call('/goals/bulk', 'POST', { ...details, titles: [exact, tooLong] });
+  assert.equal(badBulkCode, 400);
+  assert.match(badBulk.error, /Goal 2: 145 \/ 144/);
+  assert.equal((await call('/state'))[1].goals.length, single.goals.length);
+  const [bulkCode, bulk] = await call('/goals/bulk', 'POST', { ...details, titles: [exact, 'Learn to paint'] });
+  assert.equal(bulkCode, 200);
+  assert.deepEqual(bulk.goals.slice(-2).map(({ title }) => title), [exact, 'Learn to paint']);
+  assert.equal((await call(`/goals/${goal.id}`, 'PATCH', { title: tooLong }))[0], 400);
+  const [editCode, edited] = await call(`/goals/${goal.id}`, 'PATCH', { title: '🎉'.repeat(144) });
+  assert.equal(editCode, 200);
+  assert.equal(edited.goals.find(({ id }) => id === goal.id).title, '🎉'.repeat(144));
+  assert.equal((await call('/goals/seed-1', 'PATCH', { status: 'achieved' }))[0], 200);
+  assert.equal((await call('/goals/seed-1', 'PATCH', { status: 'rolled_over' }))[0], 400);
+  assert.equal(JSON.parse(await readFile(file, 'utf8')).goals[0].title, legacy.goals[0].title);
+});
+
+test('Artwork decorates built-in demo accounts only without rewriting data or overriding photo choices', async (t) => {
+  const existing = seed();
+  existing.members.find(({ id }) => id === 'maya').avatarUrl = 'https://images.example.test/maya.png';
+  const { call, file } = await setup(t, existing);
+  const [, state] = await call('/state');
+  assert.equal(state.members.find(({ id }) => id === 'yuki').avatarUrl, undefined);
+  assert.equal(state.members.find(({ id }) => id === 'maya').avatarUrl, 'https://images.example.test/maya.png');
+  assert.equal(state.members.find(({ id }) => id === 'kenji').avatarUrl, '/demo/portraits.svg#kenji');
+  assert.equal(state.groups.find(({ id }) => id === 'book-club').imageUrl, '/demo/covers.svg#book-club');
+  assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), existing);
+  const [, withoutPortrait] = await call('/profile', 'PATCH', { photo: null }, 'kenji');
+  assert.equal(withoutPortrait.members.find(({ id }) => id === 'kenji').avatarUrl, undefined);
+  const [, withoutCover] = await call('/groups/book-club', 'PATCH', { name: '2026 Book Club', photo: null }, 'maya');
+  assert.equal(withoutCover.groups.find(({ id }) => id === 'book-club').imageUrl, undefined);
+  const [, again] = await call('/state');
+  assert.equal(again.groups.find(({ id }) => id === 'book-club').imageUrl, undefined);
 });
 
 test('A goal status, memory, reaction, and edit persist; rollover copies once', async (t) => {

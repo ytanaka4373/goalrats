@@ -13,6 +13,17 @@ const groups = [
   { id: 'builders', name: 'Side Project Builders', emoji: 'tools', visibility: 'public', color: '#e1e4d6', description: 'Make the things we keep talking about, one small release at a time.', memberIds: ['lucas', 'kenji', 'mateo'], createdAt },
 ];
 
+const demoPortraits = new Set(members.filter(({ id }) => id !== 'yuki').map(({ id }) => id));
+const demoCovers = new Set(groups.map(({ id }) => id));
+
+export function demoPortrait({ id }) {
+  return demoPortraits.has(id) ? `/demo/portraits.svg#${id}` : undefined;
+}
+
+export function demoCover({ id }) {
+  return demoCovers.has(id) ? `/demo/covers.svg#${id}` : undefined;
+}
+
 const examples = [
   ['college', 'yuki', 2026, 'Take a pottery class', 'Make one mug good enough to gift to a friend.', 'Creative', 'achieved', [3, 1, 2]],
   ['runners', 'yuki', 2026, 'Run my first half marathon', 'The goal is to finish smiling, not to chase a time.', 'Health', 'in_progress', [2, 4, 0]],

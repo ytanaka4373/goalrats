@@ -3,9 +3,10 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { migrateDiscovery, seed } from './seed.mjs';
+import { demoCover, demoPortrait, migrateDiscovery, seed } from './seed.mjs';
 import { decodePhoto, mountCheckins, mountUploads, removePhoto, savePhoto } from './checkins.mjs';
 import { mountAuth } from './auth.mjs';
+import { goalTitleLength, MAX_GOAL_TITLE_LENGTH } from '../src/goal-title.mjs';
 
 const categories = ['Travel', 'Health', 'Career', 'Creative', 'Relationships', 'Money', 'Fun'];
 const statuses = ['not_started', 'in_progress', 'achieved', 'rolled_over'];
@@ -13,6 +14,7 @@ const colors = ['#ebc9bc', '#e9d8aa', '#ced8bb', '#d9cce7', '#cddbe4', '#f0d1a7'
 const emptyReactions = () => ({ '🎉': 0, '🔥': 0, '❤️': 0 });
 const clock = () => new Date().toISOString();
 const clean = (value) => typeof value === 'string' ? value.trim() : '';
+const validGoalTitle = (title) => Boolean(title) && goalTitleLength(title) <= MAX_GOAL_TITLE_LENGTH;
 const validYear = (year) => Number.isInteger(year) && year >= 1900 && year < 9999;
 const validVisibility = (visibility) => visibility === 'public' || visibility === 'private';
 const canParticipate = (group, actor) => Boolean(group?.memberIds.includes(actor) && (!group.accountOwned || actor.startsWith('account-')));
@@ -23,8 +25,14 @@ function viewState(state, actor) {
   const ids = new Set(groups.map((group) => group.id));
   const visibleMembers = new Set(groups.flatMap((group) => group.memberIds));
   const members = state.members.filter((member) => !member.account || member.id === actor || visibleMembers.has(member.id))
-    .map(({ account, avatarCustomized, ...member }) => ({ ...member, ...(account ? { signedInOnly: true } : {}) }));
-  return { members, groups, goals: state.goals.filter((goal) => ids.has(goal.groupId)), checkins: state.checkins.filter((item) => ids.has(item.groupId)) };
+    .map(({ account, avatarCustomized, avatarUrl, ...member }) => ({
+      ...member,
+      ...(account ? { signedInOnly: true } : {}),
+      avatarUrl: avatarUrl ?? (avatarCustomized ? undefined : demoPortrait(member)),
+    }));
+  return { members, groups: groups.map(({ imageUrl, ...group }) => ({
+    ...group, imageUrl: imageUrl === null ? undefined : imageUrl ?? demoCover(group),
+  })), goals: state.goals.filter((goal) => ids.has(goal.groupId)), checkins: state.checkins.filter((item) => ids.has(item.groupId)) };
 }
 
 function photos(state) {
@@ -147,7 +155,7 @@ export function createApp(file = process.env.WISHBOOK_DATA_FILE || fileURLToPath
     const image = decodePhoto(photo);
     if (photo != null && !image) return reject(res, photoError);
     persistPhoto(image, (imageUrl) => commit({ ...state, groups: state.groups.map((item) => item === group
-      ? { ...item, name, visibility, ...(photo === undefined ? {} : { imageUrl: imageUrl || undefined }) } : item) }, res));
+      ? { ...item, name, visibility, ...(photo === undefined ? {} : { imageUrl: imageUrl || null }) } : item) }, res));
   });
 
   app.delete('/api/groups/:id', (req, res) => {
@@ -207,15 +215,18 @@ export function createApp(file = process.env.WISHBOOK_DATA_FILE || fileURLToPath
     commit({ ...state, groups: state.groups.map((item) => item === group ? { ...group, memberIds: [...group.memberIds, actor] } : item) }, res);
   });
 
-  app.post('/api/goals', (req, res) => {
+  app.post(['/api/goals', '/api/goals/bulk'], (req, res) => {
     const { groupId, authorId, year, category, notes, titles } = req.body ?? {};
     const group = groupFor(groupId);
     if (!editGroup(group, res)) return;
     if (!group?.memberIds.includes(authorId) || !validYear(year) || !categories.includes(category)) {
       return reject(res, 'Choose a group, member, year, and category.');
     }
-    if (!Array.isArray(titles) || !titles.length || titles.length > 50 || titles.some((title) => !clean(title) || clean(title).length > 180)) {
-      return reject(res, 'Enter 1–50 goals, up to 180 characters each.');
+    if (!Array.isArray(titles) || !titles.length || titles.length > 50) return reject(res, 'Enter 1–50 goals.');
+    for (const [index, title] of titles.entries()) {
+      if (!clean(title)) return reject(res, `Enter a goal for item ${index + 1}.`);
+      const length = goalTitleLength(title);
+      if (length > MAX_GOAL_TITLE_LENGTH) return reject(res, `Goal ${index + 1}: ${length} / ${MAX_GOAL_TITLE_LENGTH} characters.`);
     }
     if (clean(notes).length > 2000) return reject(res, 'Keep notes to 2,000 characters or less.');
     const now = clock();
@@ -231,8 +242,8 @@ export function createApp(file = process.env.WISHBOOK_DATA_FILE || fileURLToPath
     if (!original) return reject(res, 'Goal not found.', 404);
     if (!editGroup(groupFor(original.groupId), res)) return;
     const { title, notes, category, status, yearEndNote, undoRollover } = req.body ?? {};
-    if ((title !== undefined && (!clean(title) || clean(title).length > 180)) ||
-      (notes !== undefined && (typeof notes !== 'string' || clean(notes).length > 2000)) ||
+    if (title !== undefined && !validGoalTitle(clean(title))) return reject(res, `Enter a goal up to ${MAX_GOAL_TITLE_LENGTH} characters.`);
+    if ((notes !== undefined && (typeof notes !== 'string' || clean(notes).length > 2000)) ||
       (yearEndNote !== undefined && (typeof yearEndNote !== 'string' || clean(yearEndNote).length > 2000)) ||
       (category !== undefined && !categories.includes(category)) ||
       (status !== undefined && !statuses.includes(status))) return reject(res, 'Check the goal details and try again.');
@@ -255,6 +266,7 @@ export function createApp(file = process.env.WISHBOOK_DATA_FILE || fileURLToPath
     }
     if (status === 'rolled_over' && !goals.some((item) => item.id === goal.rolloverId)) {
       if (!validYear(goal.year + 1)) return reject(res, 'This goal cannot be rolled into the next year.');
+      if (!validGoalTitle(goal.title)) return reject(res, `Shorten the goal to ${MAX_GOAL_TITLE_LENGTH} characters before rolling it over.`);
       goal.rolloverId = randomUUID();
       const { groupId, authorId, year, title, notes, category } = goal;
       goals.push({ id: goal.rolloverId, groupId, authorId, year: year + 1, title, notes, category,

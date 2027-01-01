@@ -1,9 +1,12 @@
 import { useState, type FormEvent } from 'react';
 import { List, PencilLine, Trash2, UserMinus } from 'lucide-react';
 import { Dialog, GroupIcon, groupIconOptions } from './components';
+import { goalTitleLength, hasMeasurableTarget, MAX_GOAL_TITLE_LENGTH } from './goal-title.mjs';
 import { categories, type Category, type Goal, type Group, type Mutation, type State, type Visibility } from './model';
 import { PhotoField, photoPayload } from './photos';
-import { quickListEntries } from './quick-list.mjs';
+import { quickListEntries, quickListOverflow } from './quick-list.mjs';
+
+const okrSeparator = ' — ';
 
 export function GoalForm({ state, active, group, goal, year, mutate, onSaved, onClose }: {
   state: State; active: string; group?: Group; goal?: Goal; year: number; mutate: Mutation; onSaved: (count: number, year: number, edited: boolean) => void; onClose: () => void;
@@ -15,25 +18,43 @@ export function GoalForm({ state, active, group, goal, year, mutate, onSaved, on
   const [category, setCategory] = useState<Category>(goal?.category ?? 'Fun');
   const [goalYear, setGoalYear] = useState(goal?.year ?? year);
   const [title, setTitle] = useState(goal?.title ?? '');
+  const [template, setTemplate] = useState(false);
+  const [objective, setObjective] = useState('');
+  const [keyResult, setKeyResult] = useState('');
   const [notes, setNotes] = useState(goal?.notes ?? '');
   const [list, setList] = useState('');
   const [quick, setQuick] = useState(false);
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
   const entries = quickListEntries(list);
-  const titles = quick ? entries.map((entry) => entry.title) : [title.trim()];
+  const goalTitle = template ? [objective.trim(), keyResult.trim()].filter(Boolean).join(okrSeparator) : title.trim();
+  const length = goalTitleLength(goalTitle);
+  const longTitle = length > MAX_GOAL_TITLE_LENGTH;
+  const measurable = hasMeasurableTarget(template ? keyResult : goalTitle);
+  const longLine = quick ? quickListOverflow(entries) : undefined;
+  const titles = quick ? entries.map((entry) => entry.title) : [goalTitle];
+
+  function toggleTemplate() {
+    if (template) setTitle(goalTitle);
+    else {
+      const separator = title.indexOf(okrSeparator);
+      setObjective(separator < 0 ? title : title.slice(0, separator));
+      setKeyResult(separator < 0 ? '' : title.slice(separator + okrSeparator.length));
+    }
+    setTemplate(!template);
+    setError('');
+  }
 
   async function submit(e: FormEvent) {
     e.preventDefault();
     setError('');
     if (!titles.length || titles.some((item) => !item)) return setError('Write at least one goal.');
-    const long = quick && entries.find((entry) => entry.title.length > 180);
-    if (long) return setError(`Line ${long.line} exceeds 180 characters.`);
+    if (quick ? longLine : longTitle) return;
     if (titles.length > 50) return setError('Add up to 50 goals at a time.');
     setSaving(true);
     try {
-      if (goal) await mutate(`/goals/${goal.id}`, 'PATCH', { title, notes, category });
-      else await mutate('/goals', 'POST', { groupId, authorId: author, year: goalYear, category, titles, notes: quick ? '' : notes });
+      if (goal) await mutate(`/goals/${goal.id}`, 'PATCH', { title: goalTitle, notes, category });
+      else await mutate(quick ? '/goals/bulk' : '/goals', 'POST', { groupId, authorId: author, year: goalYear, category, titles, notes: quick ? '' : notes });
       onSaved(titles.length, goalYear, Boolean(goal));
       onClose();
     } catch (err) { setError((err as Error).message); }
@@ -58,12 +79,24 @@ export function GoalForm({ state, active, group, goal, year, mutate, onSaved, on
         </div>
       </>}
       {quick
-        ? <label>Goals <span className="field-hint">One goal per line.</span><textarea id="goal-list" name="titles" className="ruled-input" rows={5} value={list} onChange={(e) => { setList(e.target.value); if (quickListEntries(e.target.value).length) setError(''); }} /></label>
-        : <><label>Goal<input id="goal-title" name="title" value={title} onChange={(e) => { setTitle(e.target.value); if (e.target.value.trim()) setError(''); }} maxLength={180} /></label>
+        ? <div><label>Goals <span className="field-hint">One goal per line, up to {MAX_GOAL_TITLE_LENGTH} characters.</span><textarea id="goal-list" name="titles" className="ruled-input" rows={5} value={list} aria-invalid={Boolean(longLine)} aria-describedby={longLine ? 'goal-list-limit' : undefined} onChange={(e) => { setList(e.target.value); if (quickListEntries(e.target.value).length) setError(''); }} /></label>
+          {longLine && <p id="goal-list-limit" className="error" role="status">Line {longLine.line}: {longLine.length} / {MAX_GOAL_TITLE_LENGTH} characters.</p>}</div>
+        : <><div className="goal-title-fields">
+            {template ? <div className="form-grid">
+              <label>Objective<input id="goal-objective" name="objective" placeholder="Run a half marathon" value={objective} aria-invalid={longTitle} aria-describedby="goal-title-status" onChange={(e) => { setObjective(e.target.value); setError(''); }} /></label>
+              <label>Key Result<input id="goal-key-result" name="keyResult" placeholder="Finish under 2h by Oct" value={keyResult} aria-invalid={longTitle} aria-describedby="goal-title-status" onChange={(e) => { setKeyResult(e.target.value); setError(''); }} /></label>
+            </div> : <label>Goal<input id="goal-title" name="title" placeholder="Objective + measurable result (e.g., Run 21K by Oct)" value={title} aria-invalid={longTitle} aria-describedby="goal-title-status" onChange={(e) => { setTitle(e.target.value); if (e.target.value.trim()) setError(''); }} /></label>}
+            {template && goalTitle && <p className="goal-title-preview">{goalTitle}</p>}
+            <div id="goal-title-status" className="goal-title-status">
+              <button type="button" className="goal-template-toggle" aria-pressed={template} onClick={toggleTemplate}>Use OKR template</button>
+              {length > 0 && !longTitle && <span className={measurable ? 'measurable' : ''}>{measurable ? 'Target detected' : 'Try a number or deadline'}</span>}
+              <span className={`title-counter${longTitle ? ' over' : length >= 120 ? ' near' : ''}`} aria-label={`${length} of ${MAX_GOAL_TITLE_LENGTH} characters`}>{length} / {MAX_GOAL_TITLE_LENGTH}</span>
+            </div>
+          </div>
           <label>Notes <span className="optional">(optional)</span><textarea id="goal-notes" name="notes" rows={3} maxLength={2000} value={notes} onChange={(e) => setNotes(e.target.value)} /></label></>}
       <label>{quick ? 'Category for this list' : 'Category'}<select id="goal-category" name="category" value={category} onChange={(e) => setCategory(e.target.value as Category)}>{categories.map((item) => <option key={item}>{item}</option>)}</select></label>
       {error && <p role="alert" className="error">{error}</p>}
-      <div className="dialog-actions"><button type="button" className="button outline" onClick={onClose}>Cancel</button><button className="button primary" disabled={saving || !groupId}>{saving ? 'Saving…' : goal ? 'Save changes' : quick ? `Add ${titles.length || ''} goal${titles.length === 1 ? '' : 's'}` : 'Add goal'}</button></div>
+      <div className="dialog-actions"><button type="button" className="button outline" onClick={onClose}>Cancel</button><button className="button primary" disabled={saving || !groupId || (quick ? Boolean(longLine) : longTitle)}>{saving ? 'Saving…' : goal ? 'Save changes' : quick ? `Add ${titles.length || ''} goal${titles.length === 1 ? '' : 's'}` : 'Add goal'}</button></div>
     </form>
   </Dialog>;
 }

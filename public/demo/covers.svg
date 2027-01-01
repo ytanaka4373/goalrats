@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96">
+  <view id="college" viewBox="0 0 96 96"/>
+  <view id="runners" viewBox="96 0 96 96"/>
+  <view id="tokyo" viewBox="192 0 96 96"/>
+  <view id="book-club" viewBox="288 0 96 96"/>
+  <view id="builders" viewBox="384 0 96 96"/>
+  <g>
+    <path fill="#e8bb99" d="M0 0h96v96H0z"/>
+    <circle fill="#f8d9a7" cx="71" cy="24" r="13"/>
+    <path fill="#98675a" d="M13 76h70v8H13zM21 36h54v40H21z"/>
+    <path fill="#fff2d8" d="M27 41h42v35H27z"/>
+    <path fill="#ad5849" d="m15 38 33-20 33 20zM43 55h10v23H43z"/>
+    <path fill="#829188" d="M32 49h6v9h-6zm26 0h6v9h-6z"/>
+  </g>
+  <g transform="translate(96)">
+    <path fill="#bfd8d0" d="M0 0h96v96H0z"/>
+    <circle fill="#f8d696" cx="65" cy="25" r="12"/>
+    <path fill="#577768" d="m0 62 24-27 19 18 16-10 37 18v35H0z"/>
+    <path fill="#aac091" d="M0 75c29-23 55-25 96-7v28H0z"/>
+    <path d="M40 96c-5-16 39-19 20-32" fill="none" stroke="#f2dbc2" stroke-width="9"/>
+  </g>
+  <g transform="translate(192)">
+    <path fill="#dfb2b4" d="M0 0h96v96H0z"/>
+    <circle fill="#ffe1ae" cx="69" cy="30" r="17"/>
+    <path fill="#7e6273" d="M0 70h13V58h11v18h11V63h17v9h10V56h13v10h12v-8h9v38H0z"/>
+    <path fill="#fff1dd" d="M44 18h5l3 29 12 34H30l12-34z"/>
+    <path fill="#ac4549" d="M29 73h36v6H29zm7-17h22v5H36zm5-13h12v5H41zm5-34h2v14h-2z"/>
+  </g>
+  <g transform="translate(288)">
+    <path fill="#ddc697" d="M0 0h96v96H0z"/>
+    <circle fill="#f1e0b9" cx="48" cy="48" r="37"/>
+    <path fill="#a34f51" d="M17 29q18-5 31 7 13-12 31-7v36q-17-4-31 8-14-12-31-8z"/>
+    <path fill="#fff5dd" d="M21 28q14-5 27 7 13-12 27-7v32q-14-4-27 7-13-11-27-7z"/>
+    <path d="M48 35v30m-19-23q8 0 13 4m-13 4q8 0 13 4m12-8q5-4 13-4m-13 12q5-4 13-4" fill="none" stroke="#c68672" stroke-width="2" stroke-linecap="round"/>
+  </g>
+  <g transform="translate(384)">
+    <path fill="#bfcfb0" d="M0 0h96v96H0z"/>
+    <circle fill="#e8deb3" cx="68" cy="30" r="15"/>
+    <rect fill="#596f69" x="15" y="23" width="66" height="46" rx="6"/>
+    <rect fill="#f5ecd5" x="20" y="29" width="56" height="33" rx="2"/>
+    <path fill="#748884" d="M10 70h76l-8 9H18z"/>
+    <path d="m39 37-8 8 8 7m18-15 8 8-8 7m-6-17-6 20" fill="none" stroke="#ab6249" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+</svg>
