@@ -56,15 +56,15 @@ test('Email sign-in persists cookie sessions and protects profile photos', async
   const me = (headers) => fetch(`${url}/api/auth/me`, { headers }).then((res) => res.json());
   const post = (path, body, headers) => fetch(`${url}/api/auth/email/${path}`, { method: 'POST',
     headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body) });
-  assert.deepEqual(await me(), { user: null, emailDelivery: 'preview', previewAllowed: true, isAdmin: false });
-  const details = { name: 'Preview User', email: 'preview@example.test' };
-  assert.equal((await post('request-code', details, { Origin: 'https://other.example' })).status, 403);
-  const request = await post('request-code', details);
-  const signed = await post('verify-code', { email: details.email, code: (await request.json()).previewCode, photo },
-    { Cookie: cookie(request, 'goalrats_preview') });
+  assert.deepEqual(await me(), { user: null, emailDelivery: 'direct', previewAllowed: true, isAdmin: false });
+  const details = { name: 'Direct User', email: 'direct@example.test' };
+  assert.equal((await post('signin', details, { Origin: 'https://other.example' })).status, 403);
+  assert.equal((await post('signin', { email: 'invalid' })).status, 400);
+  assert.equal((await post('signin', { ...details, photo: 'invalid' })).status, 400);
+  const signed = await post('signin', { ...details, photo });
   assert.equal(signed.status, 200);
   const { user } = await signed.json();
-  assert.equal(user.preview, true);
+  assert.equal(user.preview, false);
   const session = cookie(signed, 'goalrats_session');
   assert.match(signed.headers.getSetCookie().find((item) => item.startsWith('goalrats_session=')), /HttpOnly; SameSite=Lax/i);
   assert.deepEqual((await me({ Cookie: session })).user, user);
@@ -87,130 +87,12 @@ test('Email sign-in persists cookie sessions and protects profile photos', async
   assert.equal(signout.status, 200);
   assert.equal((await signout.json()).user, null);
   assert.equal((await me(headers)).user, null);
-});
-
-test('Email preview codes are single-use, browser scoped and create persistent accounts', async (t) => {
-  authEnv(t);
-  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
-  const { url, file } = await setup(t);
-  const post = (path, body, headers = {}) => fetch(`${url}/api/auth/${path}`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body),
-  });
-  const request = (email, name, browser) => post('email/request-code', { email, name }, browser ? { Cookie: browser } : {});
-  const verify = (email, code, browser, details) => post('email/verify-code', { email, code, ...details }, browser ? { Cookie: browser } : {});
-  const email = 'verified@example.test';
-  assert.equal((await request('invalid')).status, 400);
-  assert.equal((await verify(email, '123456')).status, 400);
-  const sent = await request(' Verified@Example.Test ', 'Verified Friend');
-  assert.equal(sent.status, 200);
-  const browser = cookie(sent, 'goalrats_preview');
-  const { previewCode, delivery, expiresInSeconds } = await sent.json();
-  assert.match(previewCode, /^\d{6}$/);
-  assert.equal(delivery, 'preview');
-  assert.equal(expiresInSeconds, 600);
-  const limited = await request(email, undefined, browser);
-  assert.equal(limited.status, 429);
-  assert.equal(limited.headers.get('Retry-After'), '60');
-  assert.equal((await verify(email, previewCode)).status, 400);
-  const wrong = previewCode === '000000' ? '999999' : '000000';
-  const rejected = await verify(email, wrong, browser);
-  assert.equal(rejected.status, 400);
-  assert.match((await rejected.json()).error, /Incorrect code/);
-  assert.equal((await verify(email, previewCode, browser, { photo: 'invalid' })).status, 400);
-  const signed = await verify(email, previewCode, browser, { photo });
-  assert.equal(signed.status, 200);
-  const { user, sessionToken } = await signed.json();
-  assert.deepEqual(user, { id: user.id, name: 'Verified Friend', provider: 'email', preview: true });
-  assert.ok(cookie(signed, 'goalrats_session'));
-  assert.equal((await verify(email, previewCode, browser)).status, 400);
-  const headers = { Authorization: `Bearer ${sessionToken}` };
-  const restored = createApp(file).listen(0, '127.0.0.1');
-  await once(restored, 'listening');
-  try {
-    const base = `http://127.0.0.1:${restored.address().port}`;
-    assert.deepEqual((await (await fetch(base + '/api/auth/me', { headers })).json()).user, user);
-  } finally { await new Promise((resolve) => restored.close(resolve)); }
-  assert.equal((await post('logout', {}, headers)).status, 200);
-  assert.equal((await (await fetch(url + '/api/auth/me', { headers })).json()).user, null);
-  t.mock.timers.tick(60_000);
-  const second = await request(email, undefined, browser);
-  assert.equal(second.status, 200);
-  const again = await verify(email, (await second.json()).previewCode, browser);
+  const again = await post('signin', { email: ' Direct@Example.Test ' });
+  assert.equal(again.status, 200);
   assert.deepEqual((await again.json()).user, user);
-  const other = await request(email);
-  assert.notEqual((await (await verify(email, (await other.json()).previewCode, cookie(other, 'goalrats_preview'))).json()).user.id, user.id);
 });
 
-test('Email challenges expire, lock after five guesses and enforce resend limits', async (t) => {
-  authEnv(t);
-  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
-  const { url, file } = await setup(t);
-  const email = 'limits@example.test';
-  let browser;
-  const post = (path, code) => fetch(`${url}/api/auth/email/${path}`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json', ...(browser ? { Cookie: browser } : {}) }, body: JSON.stringify({ email, code }),
-  });
-  const first = await post('request-code');
-  browser = cookie(first, 'goalrats_preview');
-  const { previewCode } = await first.json();
-  const persisted = JSON.parse(await readFile(file + '.auth', 'utf8'));
-  const [{ challenge }] = Object.values(persisted.emailCodes);
-  assert.equal(challenge.attempts, 5);
-  assert.equal(challenge.expires, Date.now() + 600_000);
-  assert.match(challenge.digest, /^[\w-]{43}$/);
-  assert.equal(Object.values(challenge).includes(previewCode), false);
-  t.mock.timers.tick(600_000);
-  const expired = await post('verify-code', previewCode);
-  assert.equal(expired.status, 400);
-  assert.match((await expired.json()).error, /expired/);
-
-  const renewed = await post('request-code');
-  assert.equal(renewed.status, 200);
-  const current = (await renewed.json()).previewCode;
-  for (let i = 0; i < 5; i++) {
-    const rejected = await post('verify-code', current === '000000' ? '999999' : '000000');
-    assert.equal(rejected.status, 400);
-    assert.match((await rejected.json()).error, i === 4 ? /Too many incorrect codes/ : /Incorrect code/);
-  }
-  assert.equal((await post('verify-code', current)).status, 400);
-  for (let i = 0; i < 3; i++) {
-    t.mock.timers.tick(60_000);
-    assert.equal((await post('request-code')).status, 200);
-  }
-  t.mock.timers.tick(60_000);
-  assert.equal((await post('request-code')).status, 429);
-});
-
-test('Resend sends only to the requested address and never returns a preview code', async (t) => {
-  authEnv(t, { RESEND_API_KEY: 'test-key', EMAIL_FROM: 'GoalRats <mail@example.test>' });
-  const { url } = await setup(t);
-  const realFetch = fetch;
-  const deliveries = [];
-  t.mock.method(globalThis, 'fetch', async (target, options) => {
-    if (target !== 'https://api.resend.com/emails') return realFetch(target, options);
-    deliveries.push({ ...JSON.parse(options.body), authorization: options.headers.Authorization });
-    return new Response(null, { status: deliveries.length === 1 ? 200 : 503 });
-  });
-  const email = 'inbox@example.test';
-  const post = (path, body) => fetch(`${url}/api/auth/email/${path}`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
-  });
-  const sent = await (await post('request-code', { email })).json();
-  assert.equal(sent.delivery, 'resend');
-  assert.equal(Object.hasOwn(sent, 'previewCode'), false);
-  assert.deepEqual(deliveries[0].to, [email]);
-  assert.equal(deliveries[0].authorization, 'Bearer test-key');
-  const signed = await post('verify-code', { email, code: deliveries[0].text.match(/\b\d{6}\b/)[0] });
-  assert.equal(signed.status, 200);
-  assert.equal((await signed.json()).user.preview, false);
-  const failed = await post('request-code', { email: 'failure@example.test' });
-  assert.equal(failed.status, 503);
-  assert.equal(Object.hasOwn(await failed.json(), 'previewCode'), false);
-  delete process.env.EMAIL_FROM;
-  assert.equal((await post('request-code', { email })).status, 503);
-});
-
-test('HTTPS embeds can sign in and use a preview session without third-party cookies', async (t) => {
+test('HTTPS embeds can sign in and use a session without third-party cookies', async (t) => {
   const origin = 'https://wishbook--i9cv4gou.preview.devinapps.com';
   authEnv(t, { APP_BASE_URL: origin });
   const { url } = await setup(t);
@@ -218,11 +100,7 @@ test('HTTPS embeds can sign in and use a preview session without third-party coo
   const me = (authorization) => fetch(`${url}/api/auth/me`, { headers: { Authorization: authorization } }).then((res) => res.json());
   const post = (path, body, extra = {}) => fetch(`${url}/api/auth/email/${path}`, { method: 'POST', headers: { ...headers, ...extra }, body: JSON.stringify(body) });
   const email = 'embedded@example.test';
-  const request = await post('request-code', { name: 'Embedded User', email });
-  assert.equal(request.status, 200);
-  const browser = cookie(request, 'goalrats_preview');
-  assert.match(request.headers.getSetCookie().find((value) => value.startsWith('goalrats_preview=')), /Secure; Partitioned; SameSite=None/);
-  const signed = await post('verify-code', { email, code: (await request.json()).previewCode, photo }, { Cookie: browser });
+  const signed = await post('signin', { name: 'Embedded User', email, photo });
   assert.equal(signed.status, 200);
   const cookies = signed.headers.getSetCookie();
   assert.match(cookies.find((value) => value.startsWith('goalrats_session=')), /HttpOnly; Secure; SameSite=None/);

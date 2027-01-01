@@ -50,26 +50,18 @@ test('Public responses set security headers; only trusted HTTPS enables HSTS', a
   assert.equal(https.headers.get('Cache-Control'), 'no-store');
 });
 
-test('Public mode turns off preview auth and legacy access, including existing preview sessions', async (t) => {
+test('Public mode turns off preview auth and legacy access', async (t) => {
   const send = await setup(t, { ALLOW_PREVIEW_AUTH: 'true', APP_BASE_URL: 'https://goals.example.test' });
   const details = { name: 'Demo Friend', email: 'demo@example.test' };
-  const request = await send('/api/auth/email/request-code', 'POST', details);
-  const { previewCode } = await request.json();
-  assert.match(previewCode, /^\d{6}$/);
-  const preview = await send('/api/auth/email/verify-code', 'POST', { email: details.email, code: previewCode },
-    { Cookie: cookie(request, 'goalrats_preview') });
-  assert.equal(preview.status, 200);
-  const previewCookie = cookie(preview);
-  assert.match(preview.headers.get('Content-Security-Policy'), /frame-ancestors 'self' https:\/\/app.devin.ai/);
+  const signed = await send('/api/auth/email/signin', 'POST', details);
+  assert.equal(signed.status, 200);
+  assert.match(signed.headers.get('Content-Security-Policy'), /frame-ancestors 'self' https:\/\/app.devin.ai/);
   process.env.ALLOW_PREVIEW_AUTH = '';
-  const sent = await send('/api/auth/email/request-code', 'POST', details);
-  assert.equal(sent.status, 503);
-  assert.equal((await sent.json()).previewCode, undefined);
-  const headers = { Cookie: previewCookie, 'X-Wishbook-Member': 'yuki' };
+  const headers = { 'X-Wishbook-Member': 'yuki' };
   const me = await (await send('/api/auth/me', 'GET', undefined, headers)).json();
   assert.equal(me.previewAllowed, false);
   assert.equal(me.user, null);
-  assert.equal(me.emailDelivery, 'unavailable');
+  assert.equal(me.emailDelivery, 'direct');
   const state = await (await send('/api/state?as=yuki', 'GET', undefined, headers)).json();
   assert.ok(state.groups.length > 0);
   assert.ok(state.groups.every((group) => group.visibility === 'public'));
@@ -86,23 +78,13 @@ test('Cross-origin writes are denied before handling JSON or acting as a member'
   assert.equal((await send(path, 'POST', body, { Origin: 'https://goals.example.test', 'Sec-Fetch-Site': 'cross-site' })).status, 200);
 });
 
-test('Metrics require a verified allowlisted account, even if a non-admin claims the preview actor', async (t) => {
-  const send = await setup(t, { ADMIN_EMAILS: ' Staff@Example.test , ', RESEND_API_KEY: 'test-key', EMAIL_FROM: 'mail@example.test' });
-  const realFetch = fetch;
-  const inbox = new Map();
-  t.mock.method(globalThis, 'fetch', (target, options) => {
-    if (target !== 'https://api.resend.com/emails') return realFetch(target, options);
-    const { to, text } = JSON.parse(options.body);
-    inbox.set(to[0], text.match(/\b\d{6}\b/)[0]);
-    return Promise.resolve(new Response(null, { status: 200 }));
-  });
+test('Metrics require an allowlisted account, even if a non-admin claims the preview actor', async (t) => {
+  const send = await setup(t, { ADMIN_EMAILS: ' Staff@Example.test , ' });
   const path = '/api/admin/metrics';
   const actor = { 'X-Wishbook-Member': 'yuki' };
   assert.equal((await send(path, 'GET', undefined, actor)).status, 403);
   for (const [email, allowed] of [['yuki.tnak@gmail.com', true], ['staff@example.test', true], ['friend@example.test', false]]) {
-    const request = await send('/api/auth/email/request-code', 'POST', { email, name: 'Test Friend' });
-    assert.equal(request.status, 200);
-    const response = await send('/api/auth/email/verify-code', 'POST', { email, code: inbox.get(email) });
+    const response = await send('/api/auth/email/signin', 'POST', { email, name: 'Test Friend' });
     assert.equal(response.status, 200);
     assert.equal((await response.json()).isAdmin, allowed);
     const headers = { ...actor, Cookie: cookie(response) };
@@ -176,28 +158,17 @@ test('Per-IP quotas cover auth POSTs, uploads and other writes', async (t) => {
     assert.equal(response.status, 429);
     assert.ok(Number(response.headers.get('Retry-After')) > 0);
   };
-  await expectQuota(45, '/api/auth/email/request-code', 'POST', { email: 'tester@example.test' }, 503);
+  await expectQuota(45, '/api/auth/email/signin', 'POST', { email: 'tester@example.test' }, 200);
   await expectQuota(20, '/api/profile', 'PATCH', { photo }, 401);
   await expectQuota(23, '/api/goals', 'POST', {}, 401);
   assert.equal((await send('/api/auth/me')).status, 200);
 });
 
 test('Production isolates private content and applies goal, check-in and group ownership rules', async (t) => {
-  const send = await setup(t, { APP_BASE_URL: 'https://goals.example.test', SESSION_SECRET: 's'.repeat(48),
-    RESEND_API_KEY: 'test-api-key', EMAIL_FROM: 'mail@example.test' });
-  const realFetch = fetch;
-  const inbox = new Map();
-  t.mock.method(globalThis, 'fetch', (target, options) => {
-    if (target !== 'https://api.resend.com/emails') return realFetch(target, options);
-    const { to, text } = JSON.parse(options.body);
-    inbox.set(to[0], text.match(/\b\d{6}\b/)[0]);
-    return Promise.resolve(new Response(null, { status: 200 }));
-  });
+  const send = await setup(t, { APP_BASE_URL: 'https://goals.example.test', SESSION_SECRET: 's'.repeat(48) });
   async function signIn(name) {
     const email = name.toLowerCase() + '@example.test';
-    const request = await send('/api/auth/email/request-code', 'POST', { email, name });
-    assert.equal((await request.json()).previewCode, undefined);
-    const signed = await send('/api/auth/email/verify-code', 'POST', { email, code: inbox.get(email) });
+    const signed = await send('/api/auth/email/signin', 'POST', { email, name });
     assert.equal(signed.status, 200);
     assert.match(signed.headers.get('Set-Cookie'), /HttpOnly; Secure; SameSite=Lax/);
     const body = await signed.json();
