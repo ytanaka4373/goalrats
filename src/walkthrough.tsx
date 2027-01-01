@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ArrowLeft, ArrowRight, Check, ChevronLeft, ChevronRight, Circle, Clock3, Mail, NotebookPen, PartyPopper, Plus, RotateCcw, Shuffle, Trophy, Users, X } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Check, ChevronLeft, ChevronRight, Circle, Clock3, Mail, PartyPopper, Plus, RotateCcw, Shuffle, Sparkles, Trophy, Users, X } from 'lucide-react';
 import { Avatar, AvatarStack, GroupIcon, Reactions, RolloverDialog } from './components';
 import { completion, hasRolloverCopy, statuses, type Cheer, type Goal, type Group, type Member, type Mutation, type Status } from './model';
 
@@ -159,14 +159,15 @@ export function Walkthrough({ group, members, goals, allGoals, year, mutate, onC
   }
 
   return <section className="walkthrough" role="dialog" aria-modal="true" aria-labelledby="walk-heading">
-    <header className="walk-top"><strong>Year-end walkthrough</strong>
+    <header className="walk-top"><div className="eyebrow"><Sparkles size={16} /> YEAR-END WALKTHROUGH</div>
       <button className="button outline" disabled={saving} onClick={() => void exit()}><X size={17} /> Exit</button>
     </header>
     <div className="walk-scroll" ref={scroll}><div className="walk-content">
       {stage === 'intro' && <div className="intro-paper">
         <div className="walk-emblem"><GroupIcon icon={group.emoji} size={30} /></div>
-        <h1 id="walk-heading" tabIndex={-1} ref={heading}>Review {year} goals</h1>
-        <p>{group.name} · Take turns opening and reviewing goals.</p>
+        <p className="eyebrow">{group.name} · {year}</p>
+        <h1 id="walk-heading" tabIndex={-1} ref={heading}>Let’s unfold the year.</h1>
+        <p>Take turns opening everyone’s goals. Celebrate the wins, share the stories, and carry a few wishes forward.</p>
         <div className="walk-people"><AvatarStack members={members} /><span>{members.length} friends · {goals.length} goals</span></div>
         <div className="segmented walk-segment">
           <button aria-pressed={!shuffle} onClick={() => setShuffle(false)}><Users size={16} /> Person by Person</button>
@@ -182,7 +183,7 @@ export function Walkthrough({ group, members, goals, allGoals, year, mutate, onC
           <div className="review-by"><Avatar member={author} /><h1 id="walk-heading" ref={heading} tabIndex={-1}>{author.name}’s goal</h1></div>
           <div className="handoff-area" aria-live="polite">{handoff && <span><Users size={15} /> Up next: {handoff}</span>}</div>
           {!isRevealed
-            ? <button className="envelope" ref={envelope} onClick={reveal}><span className="seal"><Mail size={26} /></span><span className="handwritten">Metas {year} — {author.name}</span><span className="unfold-label">Unfold goal</span></button>
+            ? <button className="envelope" ref={envelope} onClick={reveal}><span className="seal"><Mail size={26} /></span><span className="handwritten">Metas {year} — {author.name}</span><span className="unfold-label">Tap to unfold wish <Sparkles size={15} /></span></button>
             : <div className="revealed-note notebook" key={goal.id}>
               <p className="handwritten">Metas {year} — {author.name}</p>
               <span className="category-tag">{goal.category}</span>
@@ -204,10 +205,11 @@ export function Walkthrough({ group, members, goals, allGoals, year, mutate, onC
       </>}
       {stage === 'recap' && <div className="intro-paper recap">
         <div className="walk-emblem"><Trophy size={30} /></div>
-        <h1 id="walk-heading" tabIndex={-1} ref={heading}>{year} recap</h1>
+        <p className="eyebrow">{group.name} · {year} RECAP</p>
+        <h1 id="walk-heading" tabIndex={-1} ref={heading}>Look what you did!</h1>
         <p><strong>{completion(goals.length, achieved)}% achieved</strong> · {achieved} of {goals.length} goals checked off</p>
         <div className="scoreboard">{scores.map(({ member, total, achieved: score }) => <div key={member.id}><Avatar member={member} /><strong>{member.name}</strong><span>{score} / {total} achieved</span></div>)}</div>
-        <div className="awards">{goalCrushers.length > 0 && <div><Trophy size={16} /><strong>Goal Crusher</strong><small>Most goals achieved</small><span>{goalCrushers.map(({ member }) => member.name).join(', ')}</span></div>}{bigDreamers.length > 0 && <div><NotebookPen size={16} /><strong>Big Dreamer</strong><small>Most goals written</small><span>{bigDreamers.map(({ member }) => member.name).join(', ')}</span></div>}</div>
+        <div className="awards">{goalCrushers.length > 0 && <div><Trophy size={16} /><strong>Goal Crusher</strong><small>Most goals achieved</small><span>{goalCrushers.map(({ member }) => member.name).join(', ')}</span></div>}{bigDreamers.length > 0 && <div><Sparkles size={16} /><strong>Big Dreamer</strong><small>Most goals written</small><span>{bigDreamers.map(({ member }) => member.name).join(', ')}</span></div>}</div>
         {goals.some((item) => item.yearEndNote) && <section className="recap-memories"><h2>Year-end memories</h2>{goals.filter((item) => item.yearEndNote).map((item) => <article key={item.id}><h3>{item.title}</h3><span>{members.find((member) => member.id === item.authorId)?.name}</span><p>{item.yearEndNote}</p></article>)}</section>}
         <div className="recap-actions"><button className="button outline" onClick={onClose}><ArrowLeft size={17} /> Back to group</button><button className="button primary" onClick={onNextYear}>See {year + 1} goals <ArrowRight size={17} /></button></div>
       </div>}

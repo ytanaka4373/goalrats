@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { Activity, Check, ChevronDown, Flame, ImagePlus, Medal, MessageCircle, Plus, Send, Target, Trash2, Trophy, Users, X } from 'lucide-react';
 import { activeStreak, rankMembers } from './activity-stats.mjs';
 import { Avatar, Dialog, Reactions, VisibilityBadge } from './components';
@@ -100,8 +100,6 @@ export function ActivitySummary({ checkins }: { checkins: Checkin[] }) {
 type SocialOptions = {
   groups: Group[];
   busy: boolean;
-  canLog: boolean;
-  discover: ReactNode;
   groupUrl: (group: Group) => string;
   onGroup: (group: Group) => void;
   onJoin: (group: Group) => void;
@@ -142,16 +140,16 @@ export function CheckinFeed({ checkins, members, goals, active, mutate, onLog, s
 
   return <section className="activity-page" aria-label={social ? 'Social check-ins' : undefined} aria-labelledby={social ? undefined : 'feed-title'}>
     {!social && <><div className="section-heading activity-heading">
-      <h2 id="feed-title">Group check-ins</h2>
+      <div><p className="eyebrow"><Activity size={15} /> THE DAILY PAGES</p><h2 id="feed-title">Group check-ins</h2><p>Little steps count. Share yours and cheer on a friend.</p></div>
       <button className="button primary" disabled={!canPost || Boolean(pending)} onClick={() => { setFilter(''); onLog(); }}><Plus size={17} /> Log Check-in</button>
     </div>
     <div className="filters"><label><Users size={16} /><select id="checkin-member" name="member" aria-label="Filter check-ins by member" value={filter} onChange={(e) => setFilter(e.target.value)}><option value="">All members</option>{members.map((member) => <option key={member.id} value={member.id}>{member.name}</option>)}</select><ChevronDown size={13} /></label></div>
     {!canPost && <p className="activity-hint">Join this group to post check-ins, comments, and cheers.</p>}</>}
-    {social && <><div className="feed-toolbar"><div className="feed-filters" role="group" aria-label="Filter social feed">
+    {social && <div className="feed-filters" role="group" aria-label="Filter social feed">
       {([['all', 'All'], ['mine', 'My Groups'], ['public', 'Public']] as const).map(([id, label]) =>
         <button key={id} className="button outline small" aria-pressed={scope === id} onClick={() => setScope(id)}>{label}</button>)}
-    </div><button className="button primary" disabled={!social.canLog} onClick={onLog}><Plus size={16} /> Log check-in</button></div>{social.discover}</>}
-    {!entries.length && <div className="empty"><Activity size={28} /><h3>{filter ? 'No check-ins from this friend yet.' : 'No check-ins yet.'}</h3>{filter && <button className="button outline" onClick={() => setFilter('')}>Show all members</button>}</div>}
+    </div>}
+    {!entries.length && <div className="empty"><Activity size={28} /><h3>{filter ? 'No check-ins from this friend yet.' : 'No check-ins yet.'}</h3><p>{filter ? 'Try showing all members.' : 'A small win is a good place to start.'}</p>{filter && <button className="button outline" onClick={() => setFilter('')}>Show all members</button>}</div>}
     <div className="feed-list">{entries.map((item) => {
       const member = members.find((person) => person.id === item.authorId);
       const group = social?.groups.find((group) => item.groupId === group.id);
@@ -219,7 +217,7 @@ export function Leaderboard({ members, goals, checkins }: { members: Member[]; g
   const scores = rankMembers(members, checkins, goals);
   return <section className="activity-page" aria-labelledby="leaderboard-title">
     <div className="section-heading activity-heading">
-      <div><h2 id="leaderboard-title">Leaderboard</h2><p>10 points per check-in, 25 per achieved goal. Streaks break ties.</p></div>
+      <div><p className="eyebrow"><Trophy size={15} /> THE TALLY PAGE</p><h2 id="leaderboard-title">Friendly leaderboard</h2><p>10 points per check-in, 25 per achieved goal. Streaks break ties.</p></div>
     </div>
     {!checkins.length && <p className="activity-hint">Check-ins and achieved goals will show up here as your group makes progress.</p>}
     <ol className="podium" aria-label="Top three members">{scores.slice(0, 3).map(({ member, score }, i) => <li key={member.id} className={`podium-place place-${i + 1}`}>
