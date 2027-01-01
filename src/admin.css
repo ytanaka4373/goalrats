@@ -1,0 +1,26 @@
+.metrics { display: grid; gap: 14px; }
+.metrics-header, .metrics-actions, .metrics-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 9px; }
+.metrics-header { justify-content: space-between; }
+.metrics-header h1 { font: 700 clamp(32px, 6vw, 50px)/1.15 var(--heading); letter-spacing: -.04em; }
+.metrics-panel { min-width: 0; border: 1px solid var(--line); border-radius: 13px; padding: 14px; }
+.metrics-panel h2 { font: 650 22px/1.3 var(--heading); margin-bottom: 9px; }
+.metrics-numbers { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 135px), 1fr)); gap: 8px; }
+.metrics-numbers div { border: 1px solid var(--line); border-radius: 9px; background: #fffaf4; padding: 9px; overflow-wrap: anywhere; }
+.metrics-numbers dt, .metrics-note, .metrics-legend { font-size: 12px; color: var(--muted); }
+.metrics-numbers dd { font: 700 24px/1.2 var(--heading); font-variant-numeric: tabular-nums; }
+.metrics-chart { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; }
+.metrics-day { text-align: center; font-size: 11px; color: var(--muted); }
+.metrics-bars { height: 110px; display: flex; align-items: center; justify-content: center; gap: 2px; border-bottom: 1px solid var(--line); }
+.metrics-bars meter { appearance: none; inline-size: 104px; block-size: min(6px, 1.6vw); writing-mode: vertical-lr; direction: rtl; }
+.metrics-bars meter::-webkit-meter-bar { border: 0; border-radius: 0; background: transparent; }
+.metrics-bars meter::-webkit-meter-optimum-value { border-radius: 4px 4px 0 0; background: var(--chart-color); }
+.metrics-bars meter::-moz-meter-bar { background: var(--chart-color); }
+.metrics-legend span::before { content: ''; display: inline-block; width: 8px; height: 8px; margin-right: 4px; border-radius: 2px; background: var(--chart-color); }
+.metrics .goals { --chart-color: #bd5237; }
+.metrics .checkins { --chart-color: #417b67; }
+.metrics .signups { --chart-color: #7752a3; }
+.metrics-table { overflow-x: auto; }
+.metrics-table table { width: 100%; font-size: 13px; text-align: left; border-collapse: collapse; }
+.metrics-table :is(th, td) { padding: 7px; border-bottom: 1px solid var(--line); }
+.metrics-table th:first-child { min-width: 105px; overflow-wrap: anywhere; }
+.metrics-table td:nth-child(2) { text-transform: capitalize; }

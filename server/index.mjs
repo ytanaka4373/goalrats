@@ -9,6 +9,7 @@ import { mountAuth } from './auth.mjs';
 import { mountSecurity, publicMode, uploadRequest } from './security.mjs';
 import { goalTitleLength, MAX_GOAL_TITLE_LENGTH } from '../src/goal-title.mjs';
 import { goalCopies } from '../src/shared-goals.mjs';
+import { clientEvents, countEvent, metricsSnapshot } from './metrics.mjs';
 
 const categories = ['Travel', 'Health', 'Career', 'Creative', 'Relationships', 'Money', 'Fun'];
 const statuses = ['not_started', 'in_progress', 'achieved', 'rolled_over'];
@@ -62,8 +63,8 @@ export function createApp(file = process.env.WISHBOOK_DATA_FILE || (process.env.
     for (const url of photos(state)) if (!kept.has(url)) removePhoto(uploads, url);
     state = next;
   };
-  const commit = (next, res) => {
-    update(next);
+  const commit = (next, res, event) => {
+    update(event ? countEvent(next, event) : next);
     res.json(viewState(state, res.locals.actor));
   };
   const reject = (res, message, status = 400) => res.status(status).json({ error: message });
@@ -101,21 +102,23 @@ export function createApp(file = process.env.WISHBOOK_DATA_FILE || (process.env.
   app.use('/api', (req, res, next) => {
     (uploadRequest({ method: req.method, path: '/api' + req.path }) ? uploadJson : json)(req, res, next);
   });
-  mountAuth(app, {
+  const canAdmin = mountAuth(app, {
     file,
     lookup: (id) => state.members.find((member) => member.id === id && member.account),
+    previewAdmin: (id) => ['yuki', 'member-yuki'].includes(id) && state.members.some((member) => member.id === id && !member.account),
     register: (account, name, image) => {
       const existing = state.members.find((member) => member.account?.key === account.key);
       if (existing && !image) return existing;
       return persistPhoto(image, (upload) => {
         const member = {
           ...(existing ?? {
-            id: `account-${randomUUID()}`, name, account, avatarColor: colors[state.members.length % colors.length],
+            id: `account-${randomUUID()}`, name, account, createdAt: clock(), avatarColor: colors[state.members.length % colors.length],
             initials: name.split(/\s+/u).slice(0, 2).map((part) => Array.from(part)[0]).join('').toUpperCase(),
           }),
           ...(upload ? { avatarUrl: upload, avatarCustomized: true } : {}),
         };
-        update({ ...state, members: existing ? state.members.map((item) => item === existing ? member : item) : [...state.members, member] });
+        const next = { ...state, members: existing ? state.members.map((item) => item === existing ? member : item) : [...state.members, member] };
+        update(upload ? countEvent(next, 'profilePhotoUploads') : next);
         return member;
       });
     },
@@ -131,6 +134,19 @@ export function createApp(file = process.env.WISHBOOK_DATA_FILE || (process.env.
     next();
   });
   app.get('/api/state', (_req, res) => res.json(viewState(state, res.locals.actor)));
+  app.get('/api/admin/metrics', (req, res) => {
+    if (!canAdmin(req, res)) return reject(res, 'Admin access required.', 403);
+    res.json(metricsSnapshot(state));
+  });
+  app.post('/api/events', (req, res) => {
+    if (!res.locals.accountMember && !state.members.some((member) => !member.account && member.id === req.get('X-Wishbook-Member'))) {
+      return reject(res, 'Sign in to record activity.', 403);
+    }
+    const { event } = req.body ?? {};
+    if (!clientEvents.includes(event)) return reject(res, 'Unknown feature event.');
+    update(countEvent(state, event));
+    res.status(204).end();
+  });
   mountCheckins(app, { uploads, getState: () => state, commit, reject, clean, clock, emptyReactions, canView, canParticipate });
   mountUploads(app, uploads, (url, actor) => {
     const item = state.checkins.find((checkin) => checkin.photoUrl === url);
@@ -147,7 +163,7 @@ export function createApp(file = process.env.WISHBOOK_DATA_FILE || (process.env.
     const member = state.members.find((item) => item.id === res.locals.actor);
     if (!member) return reject(res, 'Member not found.', 404);
     persistPhoto(image, (avatarUrl) => commit({ ...state, members: state.members.map((item) => item === member
-      ? { ...item, avatarUrl: avatarUrl || undefined, avatarCustomized: true } : item) }, res));
+      ? { ...item, avatarUrl: avatarUrl || undefined, avatarCustomized: true } : item) }, res, avatarUrl && 'profilePhotoUploads'));
   });
 
   app.post('/api/groups', (req, res) => {
@@ -165,7 +181,7 @@ export function createApp(file = process.env.WISHBOOK_DATA_FILE || (process.env.
       color: colors[state.groups.length % colors.length], memberIds: [memberId], visibility, createdAt: clock(),
       ...(res.locals.accountMember ? { accountOwned: true } : {}),
     };
-    persistPhoto(image, (imageUrl) => commit({ ...state, groups: [...state.groups, imageUrl ? { ...group, imageUrl } : group] }, res));
+    persistPhoto(image, (imageUrl) => commit({ ...state, groups: [...state.groups, imageUrl ? { ...group, imageUrl } : group] }, res, imageUrl && 'groupPhotoUploads'));
   });
 
   app.patch('/api/groups/:id', (req, res) => {
@@ -178,7 +194,7 @@ export function createApp(file = process.env.WISHBOOK_DATA_FILE || (process.env.
     const image = decodePhoto(photo);
     if (photo != null && !image) return reject(res, photoError);
     persistPhoto(image, (imageUrl) => commit({ ...state, groups: state.groups.map((item) => item === group
-      ? { ...item, name, visibility, ...(photo === undefined ? {} : { imageUrl: imageUrl || null }) } : item) }, res));
+      ? { ...item, name, visibility, ...(photo === undefined ? {} : { imageUrl: imageUrl || null }) } : item) }, res, imageUrl && 'groupPhotoUploads'));
   });
 
   app.delete('/api/groups/:id', (req, res) => {
@@ -279,7 +295,7 @@ export function createApp(file = process.env.WISHBOOK_DATA_FILE || (process.env.
       id: randomUUID(), groupId, authorId, year, category, title: clean(title), notes: clean(notes),
       status: 'not_started', reactions: emptyReactions(), createdAt: now, updatedAt: now,
     })));
-    commit({ ...state, goals: [...state.goals, ...goals] }, res);
+    commit({ ...state, goals: [...state.goals, ...goals] }, res, /\/bulk\/?$/i.test(req.path) && 'quickListSaves');
   });
 
   app.patch('/api/goals/:id', (req, res) => {

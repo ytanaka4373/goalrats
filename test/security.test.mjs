@@ -5,12 +5,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { createApp } from '../server/index.mjs';
+import { metricsSnapshot } from '../server/metrics.mjs';
 
 const photo = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg==';
 
 async function setup(t, options = {}) {
   const vars = { NODE_ENV: 'production', ALLOW_PREVIEW_AUTH: '', APP_BASE_URL: '', TRUST_PROXY_HOPS: '', SESSION_SECRET: '',
-    RESEND_API_KEY: '', EMAIL_FROM: '', ...options };
+    RESEND_API_KEY: '', EMAIL_FROM: '', ADMIN_EMAILS: '', ...options };
   const old = Object.fromEntries(Object.keys(vars).map((key) => [key, process.env[key]]));
   Object.assign(process.env, vars);
   const dir = await mkdtemp(join(tmpdir(), 'goalrats-security-'));
@@ -83,6 +84,88 @@ test('Cross-origin writes are denied before handling JSON or acting as a member'
   assert.equal((await send(path, 'POST', body, { Origin: 'https://other.example.test' })).status, 403);
   assert.equal((await send(path, 'POST', body, { 'Sec-Fetch-Site': 'same-site' })).status, 403);
   assert.equal((await send(path, 'POST', body, { Origin: 'https://goals.example.test', 'Sec-Fetch-Site': 'cross-site' })).status, 200);
+});
+
+test('Metrics require a verified allowlisted account, even if a non-admin claims the preview actor', async (t) => {
+  const send = await setup(t, { ADMIN_EMAILS: ' Staff@Example.test , ', RESEND_API_KEY: 'test-key', EMAIL_FROM: 'mail@example.test' });
+  const realFetch = fetch;
+  const inbox = new Map();
+  t.mock.method(globalThis, 'fetch', (target, options) => {
+    if (target !== 'https://api.resend.com/emails') return realFetch(target, options);
+    const { to, text } = JSON.parse(options.body);
+    inbox.set(to[0], text.match(/\b\d{6}\b/)[0]);
+    return Promise.resolve(new Response(null, { status: 200 }));
+  });
+  const path = '/api/admin/metrics';
+  const actor = { 'X-Wishbook-Member': 'yuki' };
+  assert.equal((await send(path, 'GET', undefined, actor)).status, 403);
+  for (const [email, allowed] of [['yuki.tnak@gmail.com', true], ['staff@example.test', true], ['friend@example.test', false]]) {
+    const request = await send('/api/auth/email/request-code', 'POST', { email, name: 'Test Friend' });
+    assert.equal(request.status, 200);
+    const response = await send('/api/auth/email/verify-code', 'POST', { email, code: inbox.get(email) });
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).isAdmin, allowed);
+    const headers = { ...actor, Cookie: cookie(response) };
+    assert.equal((await (await send('/api/auth/me', 'GET', undefined, headers)).json()).isAdmin, allowed);
+    const data = await send(path, 'GET', undefined, headers);
+    assert.equal(data.status, allowed ? 200 : 403);
+    if (allowed) {
+      assert.equal(data.headers.get('cache-control'), 'no-store');
+      const metrics = await data.json();
+      assert.equal(metrics.users.recentSignups, email.startsWith('yuki') ? 1 : 2);
+      assert.equal(metrics.users.verifiedEmail, metrics.users.recentSignups);
+      assert.ok(!JSON.stringify(metrics).includes(email));
+    } else {
+      process.env.ALLOW_PREVIEW_AUTH = 'true';
+      assert.equal((await send(path, 'GET', undefined, headers)).status, 403);
+    }
+  }
+});
+
+test('Preview metrics count accepted activity and reject unauthenticated or invalid events', async (t) => {
+  const send = await setup(t, { ALLOW_PREVIEW_AUTH: 'true' });
+  const path = '/api/admin/metrics';
+  const actor = { 'X-Wishbook-Member': 'yuki' };
+  const metrics = async () => {
+    const response = await send(path, 'GET', undefined, actor);
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  assert.equal((await send(path)).status, 403);
+  assert.equal((await send(path, 'GET', undefined, { 'X-Wishbook-Member': 'maya' })).status, 403);
+  assert.equal((await (await send('/api/auth/me', 'GET', undefined, actor)).json()).isAdmin, true);
+  const first = await metrics();
+  const group = 'college';
+  assert.equal((await send('/api/events', 'POST', { event: 'canvaClicks' })).status, 403);
+  assert.equal((await send('/api/events', 'POST', { event: 'photoCheckins' }, actor)).status, 400);
+  assert.equal((await send('/api/events', 'POST', { event: 'canvaClicks' }, { ...actor, Origin: 'https://wrong.example.test' })).status, 403);
+  assert.equal((await send('/api/events', 'POST', { event: 'canvaClicks' }, actor)).status, 204);
+  assert.equal((await send('/api/goals/bulk', 'POST', { groupId: group, authorId: 'yuki', year: 2026, category: 'Health', titles: ['Try 3 new sports'] }, actor)).status, 200);
+  assert.equal((await send('/api/checkins', 'POST', { groupId: group, title: 'New gym visit', photo }, actor)).status, 200);
+  assert.equal((await send('/api/profile', 'PATCH', { photo }, actor)).status, 200);
+  assert.equal((await send('/api/groups', 'POST', { name: 'New friends', photo }, actor)).status, 200);
+  const after = await metrics();
+  for (const key of ['quickListSaves', 'photoCheckins', 'profilePhotoUploads', 'groupPhotoUploads', 'canvaClicks']) assert.equal(after.events[key], 1);
+  assert.equal(after.goals.total, first.goals.total + 1);
+  assert.equal(after.engagement.checkins, first.engagement.checkins + 1);
+  assert.equal(after.engagement.photoCheckins, first.engagement.photoCheckins + 1);
+  assert.equal(after.groups.private, first.groups.private + 1);
+  assert.equal(after.trend.length, 7);
+  assert.equal(after.trend.at(-1).goals, first.trend.at(-1).goals + 1);
+  assert.equal(after.trend.at(-1).checkins, first.trend.at(-1).checkins + 1);
+  assert.ok(after.users.dau >= 1 && after.users.dau <= after.users.wau && after.users.wau <= after.users.mau);
+  assert.equal(after.groups.rows.find(({ name }) => name === 'New friends').members, 1);
+  assert.equal((await send('/api/state', 'GET', undefined, actor).then((res) => res.json())).featureEvents, undefined);
+});
+
+test('An empty metrics snapshot has seven zero days and no invalid rates', () => {
+  const data = metricsSnapshot({ members: [], groups: [], goals: [], checkins: [], unexpectedMoments: [] }, Date.UTC(2026, 0, 8));
+  assert.equal(data.users.averageStreak, 0);
+  assert.equal(data.goals.completion, 0);
+  assert.equal(data.engagement.photoRate, 0);
+  assert.deepEqual(data.groups.rows, []);
+  assert.deepEqual(data.trend, Array.from({ length: 7 }, (_, i) => ({ day: `2026-01-0${i + 2}`, goals: 0, checkins: 0, signups: 0 })));
+  assert.ok(Object.values(data.events).every((count) => count === 0));
 });
 
 test('Per-IP quotas cover auth POSTs, uploads and other writes', async (t) => {

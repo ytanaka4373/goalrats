@@ -9,12 +9,13 @@ export type Auth = {
   user: { id: string; name: string; preview: boolean } | null;
   emailDelivery: 'resend' | 'preview' | 'unavailable';
   previewAllowed: boolean;
+  isAdmin: boolean;
 };
 const embedded = window.self !== window.top;
 
-async function authFetch(path: string, method: string, body?: object) {
+async function authFetch(path: string, method: string, body?: object, active?: string) {
   const response = await fetch(`/api/auth/${path}`, {
-    method, headers: { ...sessionHeaders(), ...(body ? { 'Content-Type': 'application/json' } : {}) },
+    method, headers: { ...sessionHeaders(), ...(body ? { 'Content-Type': 'application/json' } : {}), ...(active ? { 'X-Wishbook-Member': active } : {}) },
     body: body ? JSON.stringify(body) : undefined,
   });
   const result = await response.json().catch(() => null);
@@ -22,8 +23,8 @@ async function authFetch(path: string, method: string, body?: object) {
   return result;
 }
 
-export async function authRequest(path: string, method = 'GET', body?: object): Promise<Auth> {
-  const result = await authFetch(path, method, body);
+export async function authRequest(path: string, method = 'GET', body?: object, active?: string): Promise<Auth> {
+  const result = await authFetch(path, method, body, active);
   if (typeof result.previewAllowed !== 'boolean' || !result.emailDelivery) throw new Error('Sign-in is temporarily unavailable.');
   const { sessionToken, ...auth } = result;
   if (embedded && typeof sessionToken === 'string') setSessionToken(sessionToken);

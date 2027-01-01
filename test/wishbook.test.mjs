@@ -56,7 +56,7 @@ test('Email sign-in persists cookie sessions and protects profile photos', async
   const me = (headers) => fetch(`${url}/api/auth/me`, { headers }).then((res) => res.json());
   const post = (path, body, headers) => fetch(`${url}/api/auth/email/${path}`, { method: 'POST',
     headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body) });
-  assert.deepEqual(await me(), { user: null, emailDelivery: 'preview', previewAllowed: true });
+  assert.deepEqual(await me(), { user: null, emailDelivery: 'preview', previewAllowed: true, isAdmin: false });
   const details = { name: 'Preview User', email: 'preview@example.test' };
   assert.equal((await post('request-code', details, { Origin: 'https://other.example' })).status, 403);
   const request = await post('request-code', details);

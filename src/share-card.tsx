@@ -140,8 +140,9 @@ function draw(canvas: HTMLCanvasElement, title: string, period: string, theme: T
   return true;
 }
 
-export function ShareCard({ name, period, sections, onClose, unexpectedEditor }: {
+export function ShareCard({ name, period, sections, onClose, unexpectedEditor, onEvent }: {
   name: string; period: string; sections: CardSection[]; onClose: () => void; unexpectedEditor?: ReactNode;
+  onEvent: (event: 'storyDownloads' | 'postDownloads' | 'canvaClicks') => void;
 }) {
   const [theme, setTheme] = useState<Theme>('sunset');
   const [story, setStory] = useState(true);
@@ -195,6 +196,7 @@ export function ShareCard({ name, period, sections, onClose, unexpectedEditor }:
         link.href = url;
         link.download = `goalrats-${period.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${section.id}-${page + 1}-${story ? 'story' : 'post'}.png`;
         link.click();
+        onEvent(story ? 'storyDownloads' : 'postDownloads');
         window.setTimeout(() => URL.revokeObjectURL(url), 1000);
       }, 'image/png');
     } catch { setError('Could not download the PNG. Try again.'); }
@@ -229,7 +231,7 @@ export function ShareCard({ name, period, sections, onClose, unexpectedEditor }:
     {error && <p className="error" role="alert">{error}</p>}
     <div className="dialog-actions share-actions">
       <button type="button" className="button primary" disabled={!ready} onClick={download}><Download size={16} /> Download PNG</button>
-      <a className="button outline" href={story ? 'https://www.canva.com/create/instagram-stories/' : 'https://www.canva.com/create/instagram-posts/'} target="_blank" rel="noopener noreferrer"><ArrowUpRight size={16} /> Open in Canva</a>
+      <a className="button outline" href={story ? 'https://www.canva.com/create/instagram-stories/' : 'https://www.canva.com/create/instagram-posts/'} target="_blank" rel="noopener noreferrer" onClick={() => onEvent('canvaClicks')}><ArrowUpRight size={16} /> Open in Canva</a>
     </div>
   </Dialog>;
 }

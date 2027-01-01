@@ -1,8 +1,9 @@
 import { StrictMode, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { Activity, BookOpen, CalendarDays, Camera, Check, ChevronDown, Circle, Clock3, Compass, Ellipsis, Flag, Newspaper, NotebookPen, Plus, Settings2, Share2, Sparkles, Target, Trophy, Users, X } from 'lucide-react';
+import { Activity, BarChart3, BookOpen, CalendarDays, Camera, Check, ChevronDown, Circle, Clock3, Compass, Ellipsis, Flag, Newspaper, NotebookPen, Plus, Settings2, Share2, Sparkles, Target, Trophy, Users, X } from 'lucide-react';
 import { ActivitySummary, CheckinFeed, CheckinForm, Leaderboard } from './activity';
 import { activeStreak } from './activity-stats.mjs';
+import { AdminMetrics } from './admin';
 import { authRequest, ProfileDialog, SignInDialog, type Auth } from './auth';
 import { Avatar, AvatarStack, Dialog, GroupPicture, Reactions, RolloverDialog, StatusSelect, VisibilityBadge } from './components';
 import { GoalForm, GroupForm, ManageGroup } from './forms';
@@ -39,6 +40,7 @@ function App() {
   const [error, setError] = useState('');
   const [view, setView] = useState(readView);
   const [auth, setAuth] = useState<Auth>();
+  const [authActor, setAuthActor] = useState('');
   const [signInOpen, setSignInOpen] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
   const [authError, setAuthError] = useState('');
@@ -46,6 +48,8 @@ function App() {
   const active = auth?.user?.id ?? (auth?.previewAllowed === false ? '' : view.active);
   const state = snapshot?.active === active ? snapshot.state : undefined;
   const isFeed = location === 'feed';
+  const isAdminView = location === 'admin';
+  const canAdmin = auth?.isAdmin && (Boolean(auth.user) || authActor === view.active);
   const activeRef = useRef(active);
   const [groupFilter, setGroupFilter] = useState('');
   const [dashboard, setDashboard] = useState<'grouped' | 'all'>('grouped');
@@ -62,13 +66,14 @@ function App() {
   useEffect(() => {
     let cancelled = false;
     setLoadingError('');
-    authRequest('me').then((result) => {
+    authRequest('me', 'GET', undefined, view.active).then((result) => {
       if (cancelled) return;
       activeRef.current = result.user?.id ?? (result.previewAllowed ? readView().active : '');
       setAuth(result);
+      setAuthActor(view.active);
     }).catch(() => { if (!cancelled) setLoadingError('Could not load GoalRats.'); });
     return () => { cancelled = true; };
-  }, [reload]);
+  }, [reload, view.active]);
   useEffect(() => {
     if (!auth) return;
     const controller = new AbortController();
@@ -140,6 +145,19 @@ function App() {
     finally { setBusy(false); }
   }
 
+  function trackEvent(event: 'annualRecapOpens' | 'storyDownloads' | 'postDownloads' | 'canvaClicks' | 'walkthroughRuns') {
+    if (!active) return;
+    void fetch('/api/events', { method: 'POST', keepalive: true,
+      headers: { ...sessionHeaders(), 'X-Wishbook-Member': active, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ event }),
+    }).catch(() => {});
+  }
+
+  function openAnnualRecap() {
+    trackEvent('annualRecapOpens');
+    setModal({ kind: 'annual' });
+  }
+
   function resetFilters() {
     setGroupFilter('');
     setMemberFilter('');
@@ -179,6 +197,7 @@ function App() {
     activeRef.current = next.user?.id ?? (next.previewAllowed ? view.active : '');
     setSnapshot(undefined);
     setAuth(next);
+    setAuthActor(view.active);
     setView({ ...view, location: 'home', year: yearFor('home'), tab: 'goals' });
     setModal(undefined);
     setSignInOpen(false);
@@ -192,7 +211,7 @@ function App() {
   async function signOut() {
     setSigningOut(true);
     setAuthError('');
-    try { switchSession(await authRequest('logout', 'POST')); }
+    try { switchSession(await authRequest('logout', 'POST', undefined, view.active)); }
     catch { setAuthError('Could not sign out. Try again.'); }
     finally { setSigningOut(false); }
   }
@@ -200,7 +219,7 @@ function App() {
   if (!state || !auth) return <main className="loading"><NotebookPen size={40} /><h1>GoalRats</h1><p>{loadingError || 'Loading…'}</p>{loadingError && <button className="button primary" onClick={() => setReload(reload + 1)}>Try again</button>}</main>;
   const current = state.members.find((member) => member.id === active) ?? state.members[0];
   const group = state.groups.find((item) => item.id === location);
-  const unavailable = !group && !isFeed && location !== 'home';
+  const unavailable = !group && !isFeed && !isAdminView && location !== 'home';
   const joined = Boolean(group?.memberIds.includes(active));
   const groupRolesEnforced = !auth.previewAllowed || Boolean(group?.accountOwned);
   const managesGroup = joined && (!groupRolesEnforced || group?.memberIds[0] === active);
@@ -268,6 +287,7 @@ function App() {
           <div className="nav-rail" ref={nav}>
           <button className={`nav-item ${location === 'home' ? 'active' : ''}`} aria-current={location === 'home' ? 'page' : undefined} onClick={() => navigate('home')}><NotebookPen size={18} /> My Goals</button>
           <button className={`nav-item ${isFeed ? 'active' : ''}`} aria-current={isFeed ? 'page' : undefined} onClick={() => navigate('feed')}><Newspaper size={18} /> Social Feed</button>
+          {canAdmin && <button className={`nav-item ${isAdminView ? 'active' : ''}`} aria-current={isAdminView ? 'page' : undefined} onClick={() => navigate('admin')}><BarChart3 size={18} /> Admin</button>}
           {myGroups.length > 0 && <div className="nav-label group-label">Your groups</div>}
           {myGroups.map((item) => <button key={item.id} className={`nav-item ${group?.id === item.id ? 'active' : ''}`} aria-current={group?.id === item.id ? 'page' : undefined} onClick={() => navigate(item.id)}><GroupPicture group={item} />{item.name}</button>)}
           </div>
@@ -286,6 +306,7 @@ function App() {
           {error && modal?.kind !== 'delete' && <p role="alert" className="error">{error}</p>}
           {authError && <p role="alert" className="error">{authError}</p>}
           {unavailable ? <div className="empty"><BookOpen size={28} /><h1>Group unavailable</h1><button className="button outline" onClick={() => navigate('feed')}>Browse Social Feed</button></div>
+          : isAdminView ? <AdminMetrics key={active} active={active} />
           : isFeed ? <>
             <div className="feed-composer">
               <button className="button primary" disabled={!myGroups.length} onClick={() => setModal({ kind: 'pick-group' })}><Plus size={18} /> Log Check-in</button>
@@ -320,7 +341,7 @@ function App() {
               {group && joined && tab === 'goals' && <button className="button outline walk-button" onClick={() => setWalk(true)}><Sparkles size={16} /> Start Year-End Walkthrough</button>}
               {group && joined && tab !== 'checkins' && <button className="button outline" onClick={() => setModal({ kind: 'checkin', group })}><Activity size={17} /> Log Check-in</button>}
               <button className="button outline share-button" onClick={() => setModal({ kind: 'share' })}><Share2 size={16} /> Share Card</button>
-              {group && <button className="button outline recap-button" onClick={() => setModal({ kind: 'annual' })}><Trophy size={16} /> Annual Recap</button>}
+              {group && <button className="button outline recap-button" onClick={openAnnualRecap}><Trophy size={16} /> Annual Recap</button>}
               {(!group || (joined && tab === 'goals')) && <button className="button primary" onClick={() => setModal({ kind: 'add', groupId: group?.id || visibleGroupFilter })} disabled={!group && !myGroups.length}><Plus size={19} /> Add Goal</button>}
             </div>
           </section>
@@ -409,11 +430,11 @@ function App() {
       await action(`/goals/${goal.id}`, 'PATCH', { status, undoRollover: decision });
       setRollover(undefined);
     }} />}
-    {walk && group && <Walkthrough group={group} year={year} editorId={groupRolesEnforced ? active : undefined} members={members} goals={matching} allGoals={state.goals} copiesOf={copiesOf} mutate={mutate} onClose={() => setWalk(false)} onAddGoal={() => { setWalk(false); setModal({ kind: 'add' }); }} onNextYear={() => { setYear(year + 1); setWalk(false); }} onAnnualRecap={() => setModal({ kind: 'annual' })} />}
+    {walk && group && <Walkthrough group={group} year={year} editorId={groupRolesEnforced ? active : undefined} members={members} goals={matching} allGoals={state.goals} copiesOf={copiesOf} mutate={mutate} onBegin={() => trackEvent('walkthroughRuns')} onClose={() => setWalk(false)} onAddGoal={() => { setWalk(false); setModal({ kind: 'add' }); }} onNextYear={() => { setYear(year + 1); setWalk(false); }} onAnnualRecap={openAnnualRecap} />}
     {modal?.kind === 'share' && <ShareCard name={group?.name ?? current?.name ?? 'My Goals'} period={year ? String(year) : 'All years'}
-      sections={[goalSheetSection(group ? matching : clusters.filter((copies) => !year || copies[0].year === year).map(newest), activeStreak(myCheckins))]} onClose={() => setModal(undefined)} />}
+      sections={[goalSheetSection(group ? matching : clusters.filter((copies) => !year || copies[0].year === year).map(newest), activeStreak(myCheckins))]} onClose={() => setModal(undefined)} onEvent={trackEvent} />}
     {modal?.kind === 'annual' && group && <ShareCard name={group.name} period={String(year)}
-      sections={recapSections(group.id, year, state)} onClose={() => setModal(undefined)}
+      sections={recapSections(group.id, year, state)} onClose={() => setModal(undefined)} onEvent={trackEvent}
       unexpectedEditor={joined ? <UnexpectedMomentEditor save={async (text) => { await mutate(`/groups/${group.id}/unexpected-moments`, 'POST', { year, text }); }} /> : undefined} />}
     <div className="toast-region" aria-live="polite">{toast && !walk && <div className="toast"><Check size={18} /><span>{toast.text}</span>
       {toast.year && <button className="button outline small" onClick={() => { setYear(toast.year!); resetFilters(); setToast(undefined); }}>View {toast.year}</button>}

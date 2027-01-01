@@ -50,7 +50,7 @@ export function mountCheckins(app, { uploads, getState, commit, reject, clean, c
     const checkin = { id, groupId, authorId, title: clean(title), notes: clean(notes), ...(goalId ? { goalId } : {}),
       createdAt: clock(), reactions: emptyReactions(), comments: [] };
     if (image) checkin.photoUrl = savePhoto(uploads, image, id);
-    try { commit({ ...state, checkins: [...state.checkins, checkin] }, res); }
+    try { commit({ ...state, checkins: [...state.checkins, checkin] }, res, image && 'photoCheckins'); }
     catch (error) { removePhoto(uploads, checkin.photoUrl); throw error; }
   });
 

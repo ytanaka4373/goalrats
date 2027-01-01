@@ -31,7 +31,7 @@ function emailConfig() {
 }
 
 
-export function mountAuth(app, { file, register, lookup }) {
+export function mountAuth(app, { file, register, lookup, previewAdmin }) {
   const authFile = `${file}.auth`;
   const store = existsSync(authFile) ? JSON.parse(readFileSync(authFile, 'utf8')) : { secret: token(), sessions: {} };
   store.emailCodes ??= {};
@@ -50,6 +50,13 @@ export function mountAuth(app, { file, register, lookup }) {
   }
   if (!existsSync(authFile)) save();
   const sign = (value) => createHmac('sha256', store.secret).update(value).digest('base64url');
+  const adminKeys = new Set(['yuki.tnak@gmail.com', ...(process.env.ADMIN_EMAILS ?? '').split(',')]
+    .map(emailAddress).filter(Boolean).map((email) => sign(`email-account:resend::${email}`)));
+  const isAdmin = (member) => Boolean(member?.account?.provider === 'email' && !member.account.preview && adminKeys.has(member.account.key));
+  const canAdmin = (req, res) => {
+    const member = res.locals.accountMember;
+    return member ? isAdmin(member) : process.env.ALLOW_PREVIEW_AUTH === 'true' && previewAdmin(req.get('X-Wishbook-Member'));
+  };
   const sessionSecret = process.env.SESSION_SECRET || store.secret;
   if (Buffer.byteLength(sessionSecret) < 32) throw new Error('SESSION_SECRET must be at least 32 bytes.');
   const signCookie = (name, value) => createHmac('sha256', name === previewCookie ? store.secret : sessionSecret).update(`${name}:${value}`).digest('base64url');
@@ -82,10 +89,11 @@ export function mountAuth(app, { file, register, lookup }) {
     return publicMode() ? undefined : signed(sessionCookie, id);
   }
   const userOf = (member) => member ? { id: member.id, name: member.name, provider: member.account.provider, preview: member.account.preview } : null;
-  const status = (res) => ({
+  const status = (req, res) => ({
     user: userOf(res.locals.accountMember),
     emailDelivery: emailConfig().delivery,
     previewAllowed: !publicMode(),
+    isAdmin: canAdmin(req, res),
   });
 
   app.use((req, res, next) => {
@@ -97,7 +105,7 @@ export function mountAuth(app, { file, register, lookup }) {
     }
     next();
   });
-  app.get('/api/auth/me', (_req, res) => res.json(status(res)));
+  app.get('/api/auth/me', (req, res) => res.json(status(req, res)));
   app.post('/api/auth/email/request-code', async (req, res) => {
     const email = emailAddress(req.body?.email);
     const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
@@ -171,7 +179,7 @@ export function mountAuth(app, { file, register, lookup }) {
     const member = register({ provider: 'email', key, preview: delivery === 'preview' }, name || 'GoalRats member', image);
     const sessionToken = startSession(req, res, member);
     res.locals.accountMember = member;
-    res.json({ ...status(res), sessionToken });
+    res.json({ ...status(req, res), sessionToken });
   });
   app.post('/api/auth/logout', (req, res) => {
     const active = sessionIds(req).filter((id) => id && Object.hasOwn(store.sessions, id));
@@ -181,6 +189,7 @@ export function mountAuth(app, { file, register, lookup }) {
     }
     res.clearCookie(sessionCookie, cookieOptions(req, sessionCookie));
     res.locals.accountMember = undefined;
-    res.json(status(res));
+    res.json(status(req, res));
   });
+  return canAdmin;
 }

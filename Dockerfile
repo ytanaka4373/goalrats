@@ -14,7 +14,7 @@ RUN mkdir -p /data && chown node:node /data && chmod 0700 /data
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/dist ./dist
 COPY server ./server
-COPY src/goal-title.mjs src/shared-goals.mjs ./src/
+COPY src/goal-title.mjs src/shared-goals.mjs src/activity-stats.mjs ./src/
 USER node
 VOLUME ["/data"]
 EXPOSE 8080

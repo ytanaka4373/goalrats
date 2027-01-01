@@ -17,6 +17,7 @@ const work = await mkdtemp(resolve(tmpdir(), 'goalrats-browser-'));
 const photo = resolve(work, 'proof.png');
 await writeFile(photo, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg==', 'base64'));
 for (const key of ['RESEND_API_KEY', 'EMAIL_FROM', 'APP_BASE_URL']) delete process.env[key];
+process.env.ALLOW_PREVIEW_AUTH = 'true';
 const now = Date.now;
 let offset = 0;
 Date.now = () => now() + offset;
@@ -210,6 +211,8 @@ try {
     assert.equal(data.readUInt32BE(20), height);
   };
   assert.equal(await evaluate(`${q('.share-actions a')}.hostname`), 'www.canva.com');
+  await evaluate(`${q('.share-actions a')}.addEventListener('click', event => event.preventDefault(), { once: true })`);
+  await click(q('.share-actions a'));
   await capture('annual-story');
   await download(1920, '-story.png');
   await select(q('.share-controls select'), 'post');
@@ -263,8 +266,31 @@ try {
   await click(q(`${other} button[aria-label^="Open "]`));
   await observe(named(group, 'h1'));
   await observe(`${card('.goals-section', revisedShared)}?.classList.contains('goal-achieved')`);
-  assert.deepEqual(errors, []);
   console.log('My Goals: group layout, filter, empty group, multi-group creation, unified badges, synced edit and status; no browser exceptions');
+
+  await click(named('Start Year-End Walkthrough'));
+  await click(named('Begin Walkthrough'));
+  await click(named('Exit', '.walkthrough button'));
+  await observe('!document.querySelector(".walkthrough")');
+  assert.equal(await evaluate(`Boolean(${named('Admin')})`), false);
+  await send('Page.navigate', { url: base + '?view=admin' });
+  await observe(`${q('.metrics [role="alert"]')}?.textContent === 'Admin access required.'`);
+  assert.equal(await evaluate(`fetch('/api/admin/metrics', { headers: { 'X-Wishbook-Member': 'yuki' } }).then(res => res.status)`), 403);
+  await capture('admin-forbidden');
+  await click(named('Sign out'));
+  await click(named('Admin'));
+  await observe(`${q('.metrics-chart')} && [...document.querySelectorAll('.metrics-chart meter')].some(bar => bar.value > 0)`);
+  await capture('admin-metrics');
+  await click(named('Refresh', '.metrics button'));
+  await click(named('Download CSV', '.metrics button'));
+  const csv = await until(async () => (await readdir(destination)).find((item) => item.startsWith('goalrats-metrics-') && item.endsWith('.csv')), 'metrics CSV');
+  const exported = await readFile(resolve(destination, csv), 'utf8');
+  for (const label of ['Annual Recap opens', 'Story PNG downloads', 'Post PNG downloads', 'Open in Canva clicks', 'Year-End Walkthrough starts', 'Photo check-ins posted']) {
+    assert.ok(exported.includes(`"Feature events","${label}","1"`), label);
+  }
+  assert.ok(exported.includes('"Chrome Goal Crew"'));
+  assert.deepEqual(errors, []);
+  console.log('Admin metrics: non-admin UI and API 403, preview access, live chart, refresh, feature counts and CSV export OK');
   console.log(`Chrome ${mobile ? 'mobile' : 'desktop'} evidence: ${destination}`);
 } finally {
   Date.now = now;

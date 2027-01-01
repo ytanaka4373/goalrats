@@ -3,8 +3,8 @@ import { ArrowLeft, ArrowRight, Check, ChevronLeft, ChevronRight, Circle, Clock3
 import { Avatar, AvatarStack, GroupIcon, Reactions, RolloverDialog } from './components';
 import { completion, hasRolloverCopy, statuses, type Cheer, type Goal, type Group, type Member, type Mutation, type Status } from './model';
 
-export function Walkthrough({ group, members, goals, allGoals, copiesOf, year, editorId, mutate, onClose, onNextYear, onAddGoal, onAnnualRecap }: {
-  group: Group; members: Member[]; goals: Goal[]; allGoals: Goal[]; copiesOf: (goal: Goal) => Goal[]; year: number; editorId?: string; mutate: Mutation; onClose: () => void; onNextYear: () => void; onAddGoal: () => void; onAnnualRecap: () => void;
+export function Walkthrough({ group, members, goals, allGoals, copiesOf, year, editorId, mutate, onBegin, onClose, onNextYear, onAddGoal, onAnnualRecap }: {
+  group: Group; members: Member[]; goals: Goal[]; allGoals: Goal[]; copiesOf: (goal: Goal) => Goal[]; year: number; editorId?: string; mutate: Mutation; onBegin: () => void; onClose: () => void; onNextYear: () => void; onAddGoal: () => void; onAnnualRecap: () => void;
 }) {
   const [stage, setStage] = useState<'intro' | 'review' | 'recap'>('intro');
   const [shuffle, setShuffle] = useState(false);
@@ -86,6 +86,7 @@ export function Walkthrough({ group, members, goals, allGoals, copiesOf, year, e
     setOrder(ids);
     setStage('review');
     setMemory(goals.find((item) => item.id === ids[0])?.yearEndNote ?? '');
+    onBegin();
   }
 
   async function save(status?: Status, undoRollover?: 'keep' | 'remove') {

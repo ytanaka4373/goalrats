@@ -40,6 +40,8 @@ After building, run `node scripts/browser-e2e.mjs` with Chrome installed to veri
 
 ## Deploy for friends
 
+**Admin Metrics** is available to the verified `yuki.tnak@gmail.com` account and any additional verified accounts listed in `ADMIN_EMAILS` (comma-separated). On an isolated instance with `ALLOW_PREVIEW_AUTH=true`, you can also open it while acting as Yuki. Do not use preview on the public deployment. Active users and groups are counted from goal creation, check-ins, and comments in UTC. Recent sign-ups and feature usage counts start when metrics tracking is deployed; existing content is included in current totals. Share and recap button usage is recorded for signed-in users and preview members.
+
 1. Start with a **new persistent volume** and keep `NODE_ENV=production` and `ALLOW_PREVIEW_AUTH=false`. The server stores JSON, signing state, and uploads beneath `DATA_DIR` (Docker default: `/data`). Back up all three together. Run **one instance**; the JSON store and in-memory limits are not designed for simultaneous writers.
 2. Set `APP_BASE_URL` to the exact public HTTPS origin, and configure Resend in the platform's environment settings. See [`.env.example`](.env.example) for names. Require HTTPS at the ingress. Set `TRUST_PROXY_HOPS` to the verified proxy depth **only** when the trusted ingress controls forwarded headers and the app cannot be reached by a shorter route. Use `0` for direct connections.
 3. Set a random `SESSION_SECRET` (generate with `openssl rand -hex 32`), or keep the signing key generated automatically in the private `.auth` file. Changing only `SESSION_SECRET` signs existing sessions out without changing the account IDs. Do not delete the persistent `.auth` file; it also contains the key that identifies existing accounts.
