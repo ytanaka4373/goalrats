@@ -4,3 +4,6 @@ dist-polish/
 dist-checkins/
 data/
 *.log
+.env
+.env.*
+!.env.example

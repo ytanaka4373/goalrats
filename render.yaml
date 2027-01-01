@@ -1,0 +1,23 @@
+services:
+  - type: web
+    name: goalrats
+    runtime: docker
+    plan: starter
+    healthCheckPath: /api/auth/me
+    disk:
+      name: goalrats-data
+      mountPath: /data
+      sizeGB: 1
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DATA_DIR
+        value: /data
+      - key: ALLOW_PREVIEW_AUTH
+        value: "false"
+      - key: SESSION_SECRET
+        generateValue: true
+      - key: APP_BASE_URL
+        sync: false
+      - key: TRUST_PROXY_HOPS
+        value: "1"

@@ -11,6 +11,7 @@ export type Auth = {
   user: { id: string; name: string; provider: Provider; preview: boolean } | null;
   providers: Record<OAuthProvider, boolean>;
   emailDelivery: 'resend' | 'preview' | 'unavailable';
+  previewAllowed: boolean;
 };
 export const providerNames = { email: 'Email', google: 'Google', linkedin: 'LinkedIn' };
 const embedded = window.self !== window.top;
@@ -47,7 +48,7 @@ export function ProviderIcon({ provider }: { provider: Provider }) {
   </svg>;
 }
 
-export function SignInDialog({ providers, emailDelivery, onClose, onSignIn }: { providers: Auth['providers']; emailDelivery: Auth['emailDelivery']; onClose: () => void; onSignIn: (next: Auth) => void }) {
+export function SignInDialog({ providers, emailDelivery, previewAllowed, onClose, onSignIn }: Pick<Auth, 'providers' | 'emailDelivery' | 'previewAllowed'> & { onClose: () => void; onSignIn: (next: Auth) => void }) {
   const [provider, setProvider] = useState<Provider>();
   const [photo, setPhoto] = useState<File | null>();
   const [busy, setBusy] = useState(false);
@@ -66,7 +67,8 @@ export function SignInDialog({ providers, emailDelivery, onClose, onSignIn }: { 
       {emailDelivery !== 'unavailable' && <button className="button primary" onClick={() => setProvider('email')}><ProviderIcon provider="email" /> Continue with Email</button>}
       {(['google', 'linkedin'] as const).map((item) => providers[item]
         ? <a key={item} className="button outline" href={`/auth/${item}`} target={embedded ? '_blank' : undefined} rel={embedded ? 'noopener' : undefined}><ProviderIcon provider={item} /> Continue with {providerNames[item]}{embedded && ' (new tab)'}</a>
-        : <button key={item} className="button outline" onClick={() => setProvider(item)}><ProviderIcon provider={item} /> Continue with {providerNames[item]}</button>)}
+        : previewAllowed && <button key={item} className="button outline" onClick={() => setProvider(item)}><ProviderIcon provider={item} /> Continue with {providerNames[item]}</button>)}
+      {!previewAllowed && emailDelivery === 'unavailable' && !providers.google && !providers.linkedin && <p>Sign-in has not been configured.</p>}
     </div> : provider === 'email' ? <EmailSignIn onBusy={setBusy} onBack={() => setProvider(undefined)} onSignIn={onSignIn} /> : <form onSubmit={submit}>
       <label>Name<input id="signin-name" name="name" autoComplete="name" required maxLength={60} /></label>
       <label>Email<input id="signin-email" name="email" type="email" autoComplete="email" required maxLength={254} /></label>
@@ -74,7 +76,7 @@ export function SignInDialog({ providers, emailDelivery, onClose, onSignIn }: { 
       {error && <p className="error" role="alert">{error}</p>}
       <div className="dialog-actions"><button type="button" className="button outline" disabled={busy} onClick={() => { setProvider(undefined); setPhoto(undefined); setError(''); }}><ArrowLeft size={16} /> Back</button><button className="button primary" disabled={busy}>{busy ? 'Signing in…' : 'Sign in to preview'}</button></div>
     </form>}
-    {(!providers.google || !providers.linkedin) && <details className="auth-setup">
+    {previewAllowed && (!providers.google || !providers.linkedin) && <details className="auth-setup">
       <summary>OAuth setup</summary>
       {!providers.google && <div><strong>Google</strong><code>GOOGLE_CLIENT_ID</code><code>GOOGLE_CLIENT_SECRET</code><code>/auth/google/callback</code></div>}
       {!providers.linkedin && <div><strong>LinkedIn</strong><code>LINKEDIN_CLIENT_ID</code><code>LINKEDIN_CLIENT_SECRET</code><code>/auth/linkedin/callback</code></div>}

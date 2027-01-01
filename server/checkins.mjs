@@ -1,9 +1,10 @@
 import express from 'express';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 
 const maxPhotoBytes = 5 * 1024 * 1024;
+const uploadPath = /^\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.(?:jpg|png|gif|webp)$/;
 const formats = {
   jpeg: { ext: 'jpg', matches: (bytes) => bytes.subarray(0, 3).equals(Buffer.from([255, 216, 255])) },
   png: { ext: 'png', matches: (bytes) => bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])) },
@@ -22,7 +23,7 @@ export function decodePhoto(photo) {
 }
 
 export function removePhoto(uploads, photoUrl) {
-  if (!photoUrl?.startsWith('/uploads/')) return;
+  if (!photoUrl?.startsWith('/uploads/') || !uploadPath.test(photoUrl.slice('/uploads'.length))) return;
   try { rmSync(join(uploads, basename(photoUrl)), { force: true }); }
   catch (error) { console.error('Could not delete a photo:', error.message); }
 }
@@ -30,7 +31,7 @@ export function removePhoto(uploads, photoUrl) {
 export function savePhoto(uploads, image, id = randomUUID()) {
   const filename = `${id}.${image.ext}`;
   mkdirSync(uploads, { recursive: true });
-  writeFileSync(join(uploads, filename), image.bytes, { flag: 'wx' });
+  writeFileSync(join(uploads, filename), image.bytes, { flag: 'wx', mode: 0o600 });
   return `/uploads/${filename}`;
 }
 
@@ -85,8 +86,9 @@ export function mountCheckins(app, { uploads, getState, commit, reject, clean, c
 
 export function mountUploads(app, uploads, canRead) {
   app.use('/uploads', (req, res, next) => {
-    if (!canRead(`/uploads${req.path}`, res.locals.actor)) return res.sendStatus(404);
     res.setHeader('Cache-Control', 'no-store');
+    if (!uploadPath.test(req.path) || !canRead(`/uploads${req.path}`, res.locals.actor) ||
+      !lstatSync(join(uploads, basename(req.path)), { throwIfNoEntry: false })?.isFile()) return res.sendStatus(404);
     next();
   }, express.static(uploads, {
     cacheControl: false,

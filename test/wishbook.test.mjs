@@ -56,7 +56,7 @@ test('Preview sign-in is browser-scoped; sessions persist and sign-out revokes t
   const me = (headers) => fetch(`${url}/api/auth/me`, { headers }).then((res) => res.json());
   const demo = (body, headers) => fetch(`${url}/api/auth/demo-signin`, { method: 'POST',
     headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body) });
-  assert.deepEqual(await me(), { user: null, providers: { google: false, linkedin: false }, emailDelivery: 'preview' });
+  assert.deepEqual(await me(), { user: null, providers: { google: false, linkedin: false }, emailDelivery: 'preview', previewAllowed: true });
   const details = { provider: 'google', name: 'Preview User', email: 'preview@example.test', photo };
   assert.equal((await demo({})).status, 400);
   assert.equal((await demo({ ...details, provider: 'invalid' })).status, 400);

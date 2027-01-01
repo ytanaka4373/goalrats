@@ -1,0 +1,181 @@
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { createApp } from '../server/index.mjs';
+
+const photo = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg==';
+
+async function setup(t, options = {}) {
+  const vars = { NODE_ENV: 'production', ALLOW_PREVIEW_AUTH: '', APP_BASE_URL: '', TRUST_PROXY_HOPS: '', SESSION_SECRET: '',
+    RESEND_API_KEY: '', EMAIL_FROM: '', GOOGLE_CLIENT_ID: '', GOOGLE_CLIENT_SECRET: '', LINKEDIN_CLIENT_ID: '', LINKEDIN_CLIENT_SECRET: '', ...options };
+  const old = Object.fromEntries(Object.keys(vars).map((key) => [key, process.env[key]]));
+  Object.assign(process.env, vars);
+  const dir = await mkdtemp(join(tmpdir(), 'goalrats-security-'));
+  const server = createApp(join(dir, 'wishbook.json')).listen(0, '127.0.0.1');
+  t.after(async () => {
+    for (const key of Object.keys(vars)) {
+      if (old[key] === undefined) delete process.env[key];
+      else process.env[key] = old[key];
+    }
+    await new Promise((done) => server.close(done));
+    await rm(dir, { recursive: true, force: true });
+  });
+  await once(server, 'listening');
+  const base = `http://127.0.0.1:${server.address().port}`;
+  return (path, method = 'GET', body, headers) => fetch(base + path, { method, headers: {
+    ...(body ? { 'Content-Type': 'application/json' } : {}), ...headers,
+  }, ...(body ? { body: JSON.stringify(body) } : {}), redirect: 'manual' });
+}
+
+const cookie = (response, name = 'goalrats_session') => response.headers.getSetCookie().find((item) => item.startsWith(name + '='))?.split(';')[0];
+
+test('Public responses set security headers; only trusted HTTPS enables HSTS', async (t) => {
+  const send = await setup(t);
+  const http = await send('/api/auth/me', 'GET', undefined, { 'X-Forwarded-Proto': 'https' });
+  assert.equal(http.status, 200);
+  assert.equal(http.headers.get('Strict-Transport-Security'), null);
+  assert.equal(http.headers.get('X-Powered-By'), null);
+  assert.equal(http.headers.get('X-Content-Type-Options'), 'nosniff');
+  assert.equal(http.headers.get('Referrer-Policy'), 'strict-origin-when-cross-origin');
+  assert.equal(http.headers.get('X-Frame-Options'), 'DENY');
+  assert.match(http.headers.get('Content-Security-Policy'), /script-src 'self';.*frame-ancestors 'none'/);
+  assert.match(http.headers.get('Permissions-Policy'), /camera=\(\)/);
+  process.env.APP_BASE_URL = 'https://goals.example.test';
+  const https = await send('/api/auth/me');
+  assert.equal(https.headers.get('Strict-Transport-Security'), 'max-age=31536000');
+  assert.equal(https.headers.get('Cache-Control'), 'no-store');
+});
+
+test('Public mode turns off preview auth and legacy access, including existing preview sessions', async (t) => {
+  const send = await setup(t, { ALLOW_PREVIEW_AUTH: 'true', APP_BASE_URL: 'https://goals.example.test' });
+  const details = { provider: 'google', name: 'Demo Friend', email: 'demo@example.test' };
+  const preview = await send('/api/auth/demo-signin', 'POST', details);
+  assert.equal(preview.status, 200);
+  const previewCookie = cookie(preview);
+  assert.match(preview.headers.get('Content-Security-Policy'), /frame-ancestors 'self' https:\/\/app.devin.ai/);
+  const request = await send('/api/auth/email/request-code', 'POST', details);
+  assert.match((await request.json()).previewCode, /^\d{6}$/);
+  process.env.ALLOW_PREVIEW_AUTH = '';
+  assert.equal((await send('/api/auth/demo-signin', 'POST', details)).status, 403);
+  const sent = await send('/api/auth/email/request-code', 'POST', details);
+  assert.equal(sent.status, 503);
+  assert.equal((await sent.json()).previewCode, undefined);
+  const headers = { Cookie: previewCookie, 'X-Wishbook-Member': 'yuki' };
+  const me = await (await send('/api/auth/me', 'GET', undefined, headers)).json();
+  assert.equal(me.previewAllowed, false);
+  assert.equal(me.user, null);
+  assert.equal(me.emailDelivery, 'unavailable');
+  const state = await (await send('/api/state?as=yuki', 'GET', undefined, headers)).json();
+  assert.ok(state.groups.length > 0);
+  assert.ok(state.groups.every((group) => group.visibility === 'public'));
+  assert.ok(state.goals.every((goal) => state.groups.some((group) => group.id === goal.groupId)));
+  assert.equal((await send('/api/groups', 'POST', { name: 'New Group', memberId: 'yuki' }, headers)).status, 401);
+});
+
+test('Cross-origin writes are denied before handling JSON or acting as a member', async (t) => {
+  const send = await setup(t, { ALLOW_PREVIEW_AUTH: 'true', APP_BASE_URL: 'https://goals.example.test' });
+  const path = '/api/groups';
+  const body = { name: 'Friends' };
+  assert.equal((await send(path, 'POST', body, { Origin: 'https://other.example.test' })).status, 403);
+  assert.equal((await send(path, 'POST', body, { 'Sec-Fetch-Site': 'same-site' })).status, 403);
+  assert.equal((await send(path, 'POST', body, { Origin: 'https://goals.example.test', 'Sec-Fetch-Site': 'cross-site' })).status, 200);
+});
+
+test('Per-IP quotas cover OAuth, auth POSTs, uploads and other writes', async (t) => {
+  const send = await setup(t);
+  const expectQuota = async (count, path, method, payload, expected) => {
+    for (let i = 0; i < count; i++) assert.equal((await send(path, method, payload)).status, expected);
+    const response = await send(path, method, payload, { 'X-Forwarded-For': '192.0.2.15' });
+    assert.equal(response.status, 429);
+    assert.ok(Number(response.headers.get('Retry-After')) > 0);
+  };
+  for (let i = 0; i < 20; i++) assert.equal((await send('/auth/google')).status, 302);
+  await expectQuota(25, '/api/auth/email/request-code', 'POST', { email: 'tester@example.test' }, 503);
+  await expectQuota(20, '/api/profile', 'PATCH', { photo }, 401);
+  await expectQuota(43, '/api/goals', 'POST', {}, 401);
+  assert.equal((await send('/api/auth/me')).status, 200);
+});
+
+test('Production isolates private content and applies goal, check-in and group ownership rules', async (t) => {
+  const send = await setup(t, { APP_BASE_URL: 'https://goals.example.test', SESSION_SECRET: 's'.repeat(48),
+    RESEND_API_KEY: 'test-api-key', EMAIL_FROM: 'mail@example.test' });
+  const realFetch = fetch;
+  const inbox = new Map();
+  t.mock.method(globalThis, 'fetch', (target, options) => {
+    if (target !== 'https://api.resend.com/emails') return realFetch(target, options);
+    const { to, text } = JSON.parse(options.body);
+    inbox.set(to[0], text.match(/\b\d{6}\b/)[0]);
+    return Promise.resolve(new Response(null, { status: 200 }));
+  });
+  async function signIn(name) {
+    const email = name.toLowerCase() + '@example.test';
+    const request = await send('/api/auth/email/request-code', 'POST', { email, name });
+    assert.equal((await request.json()).previewCode, undefined);
+    const signed = await send('/api/auth/email/verify-code', 'POST', { email, code: inbox.get(email) });
+    assert.equal(signed.status, 200);
+    assert.match(signed.headers.get('Set-Cookie'), /HttpOnly; Secure; SameSite=Lax/);
+    const body = await signed.json();
+    assert.equal(body.sessionToken, undefined);
+    assert.equal(body.user.preview, false);
+    return { user: body.user, headers: { Cookie: cookie(signed) } };
+  }
+  const owner = await signIn('Owner');
+  const friend = await signIn('Friend');
+  const outsider = await signIn('Outsider');
+  const write = (account, path, method, body) => send('/api' + path, method, body, account.headers);
+  const result = await write(owner, '/groups', 'POST', { name: 'Friend Circle', photo, visibility: 'public' });
+  assert.equal(result.status, 200);
+  const group = (await result.json()).groups.at(-1);
+  const path = '/groups/' + group.id;
+  assert.equal((await write(friend, path + '/join', 'POST', { memberId: friend.user.id })).status, 200);
+  assert.equal((await write(friend, path, 'PATCH', { name: group.name, visibility: 'private' })).status, 403);
+  assert.equal((await write(friend, path, 'DELETE')).status, 403);
+  assert.equal((await write(owner, path, 'PATCH', { name: group.name, visibility: 'private' })).status, 200);
+  const goalInput = { groupId: group.id, authorId: owner.user.id, year: 2026, category: 'Fun', titles: ['Read 12 books this year'] };
+  assert.equal((await write(friend, '/goals/bulk', 'POST', goalInput)).status, 403);
+  const created = await write(owner, '/goals', 'POST', goalInput);
+  const goal = (await created.json()).goals.at(-1);
+  const goalPath = '/goals/' + goal.id;
+  assert.equal((await write(friend, goalPath, 'PATCH', { status: 'achieved' })).status, 403);
+  assert.equal((await write(friend, goalPath, 'DELETE')).status, 403);
+  assert.equal((await write(friend, goalPath + '/reactions', 'POST', { emoji: '🔥' })).status, 200);
+  const checkinState = await write(owner, '/checkins', 'POST', { groupId: group.id, title: 'Book finished', photo });
+  const checkin = (await checkinState.json()).checkins.at(-1);
+  const checkinPath = '/checkins/' + checkin.id;
+  assert.equal((await write(friend, checkinPath, 'DELETE')).status, 403);
+  assert.equal((await write(friend, checkinPath + '/comments', 'POST', { text: 'Nice work!' })).status, 200);
+  assert.equal((await write(friend, path + '/unexpected-moments', 'POST', { year: 2026, text: 'Unexpected reunion' })).status, 200);
+  for (const [url, method, body] of [
+    [path + '/join', 'POST', { memberId: outsider.user.id }], [goalPath, 'PATCH', { status: 'achieved' }], [goalPath, 'DELETE'],
+    [checkinPath + '/comments', 'POST', { text: 'Hello' }], [checkinPath, 'DELETE'], [path + '/unexpected-moments', 'POST', { year: 2026, text: 'Hello' }],
+  ]) assert.equal((await write(outsider, url, method, body)).status, 404);
+  assert.deepEqual(await (await write(outsider, goalPath, 'DELETE')).json(),
+    await (await write(outsider, '/goals/missing', 'DELETE')).json());
+  for (const url of [group.imageUrl, checkin.photoUrl]) {
+    assert.equal((await send(url, 'GET', undefined, outsider.headers)).status, 404);
+    const image = await send(url, 'GET', undefined, friend.headers);
+    assert.equal(image.status, 200);
+    assert.match(image.headers.get('Content-Type'), /^image\/png/);
+    assert.equal(image.headers.get('X-Content-Type-Options'), 'nosniff');
+    assert.equal(image.headers.get('Content-Security-Policy'), 'sandbox');
+  }
+  const privateState = await (await send('/api/state?as=' + owner.user.id, 'GET', undefined, outsider.headers)).json();
+  for (const field of ['groups', 'goals', 'checkins', 'unexpectedMoments']) assert.equal(privateState[field].some((item) => (item.groupId ?? item.id) === group.id), false);
+  assert.equal(privateState.members.some((member) => member.id === owner.user.id), false);
+  const memberState = await (await send('/api/state', 'GET', undefined, friend.headers)).json();
+  assert.ok(memberState.members.some((member) => member.id === owner.user.id));
+  assert.doesNotMatch(JSON.stringify(memberState), /"account":|"email":|"sessionToken":|"digest":|"secret":/);
+});
+
+test('Uploads enforce allowed raster format, byte signature, size and path shape', async (t) => {
+  const send = await setup(t, { ALLOW_PREVIEW_AUTH: 'true' });
+  const plain = Buffer.from('not an image').toString('base64');
+  for (const photo of [`data:image/svg+xml;base64,${plain}`, `data:image/png;base64,${plain}`,
+    'data:image/png;base64,' + Buffer.alloc(5 * 1024 * 1024 + 1).toString('base64')]) {
+    assert.equal((await send('/api/profile', 'PATCH', { photo })).status, 400);
+  }
+  assert.equal((await send('/uploads/not-a-photo.svg')).status, 404);
+});

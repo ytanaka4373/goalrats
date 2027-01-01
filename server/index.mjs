@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { demoCover, demoPortrait, migrateDiscovery, seed, withUnexpectedMoments } from './seed.mjs';
 import { decodePhoto, mountCheckins, mountUploads, removePhoto, savePhoto } from './checkins.mjs';
 import { mountAuth } from './auth.mjs';
+import { mountSecurity, publicMode, uploadRequest } from './security.mjs';
 import { goalTitleLength, MAX_GOAL_TITLE_LENGTH } from '../src/goal-title.mjs';
 
 const categories = ['Travel', 'Health', 'Career', 'Creative', 'Relationships', 'Money', 'Fun'];
@@ -17,18 +18,18 @@ const clean = (value) => typeof value === 'string' ? value.trim() : '';
 const validGoalTitle = (title) => Boolean(title) && goalTitleLength(title) <= MAX_GOAL_TITLE_LENGTH;
 const validYear = (year) => Number.isInteger(year) && year >= 1900 && year < 9999;
 const validVisibility = (visibility) => visibility === 'public' || visibility === 'private';
-const canParticipate = (group, actor) => Boolean(group?.memberIds.includes(actor) && (!group.accountOwned || actor.startsWith('account-')));
+const canParticipate = (group, actor) => Boolean(actor && group?.memberIds.includes(actor) && (!group.accountOwned || actor.startsWith('account-')));
 const canView = (group, actor) => Boolean(group && (group.visibility === 'public' || canParticipate(group, actor)));
 
 function viewState(state, actor) {
   const groups = state.groups.filter((group) => canView(group, actor));
   const ids = new Set(groups.map((group) => group.id));
   const visibleMembers = new Set(groups.flatMap((group) => group.memberIds));
-  const members = state.members.filter((member) => !member.account || member.id === actor || visibleMembers.has(member.id))
-    .map(({ account, avatarCustomized, avatarUrl, ...member }) => ({
-      ...member,
+  const members = state.members.filter((member) => member.id === actor || visibleMembers.has(member.id) || (!publicMode() && !member.account))
+    .map(({ account, avatarCustomized, avatarUrl, id, name, initials, avatarColor }) => ({
+      id, name, initials, avatarColor,
       ...(account ? { signedInOnly: true } : {}),
-      avatarUrl: avatarUrl ?? (avatarCustomized ? undefined : demoPortrait(member)),
+      avatarUrl: avatarUrl ?? (avatarCustomized ? undefined : demoPortrait({ id })),
     }));
   return { members, groups: groups.map(({ imageUrl, ...group }) => ({
     ...group, imageUrl: imageUrl === null ? undefined : imageUrl ?? demoCover(group),
@@ -41,12 +42,14 @@ function photos(state) {
     ...state.members.map((member) => member.avatarUrl)].filter(Boolean));
 }
 
-export function createApp(file = process.env.WISHBOOK_DATA_FILE || fileURLToPath(new URL('../data/wishbook.json', import.meta.url))) {
+export function createApp(file = process.env.WISHBOOK_DATA_FILE || (process.env.DATA_DIR
+  ? resolve(process.env.DATA_DIR, 'wishbook.json') : fileURLToPath(new URL('../data/wishbook.json', import.meta.url)))) {
   const app = express();
+  mountSecurity(app);
   const uploads = join(dirname(file), 'uploads');
   const save = (state) => {
     mkdirSync(dirname(file), { recursive: true });
-    writeFileSync(`${file}.tmp`, JSON.stringify(state, null, 2));
+    writeFileSync(`${file}.tmp`, JSON.stringify(state, null, 2), { mode: 0o600 });
     renameSync(`${file}.tmp`, file);
   };
   const existing = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : null;
@@ -75,13 +78,28 @@ export function createApp(file = process.env.WISHBOOK_DATA_FILE || fileURLToPath
     if (!canParticipate(group, res.locals.actor)) { reject(res, 'Join this group to make changes.', 403); return false; }
     return true;
   };
-  app.use('/api', (_req, res, next) => { res.setHeader('Cache-Control', 'no-store'); next(); });
-  app.use((req, res, next) => (
-    ((req.method === 'POST' && ['/api/checkins', '/api/groups', '/api/auth/demo-signin', '/api/auth/email/verify-code'].includes(req.path)) ||
-      (req.method === 'PATCH' && /^\/api\/(profile|groups\/[^/]+)$/.test(req.path)))
-      ? express.json({ limit: '7mb' })(req, res, next) : next()
-  ));
-  app.use(express.json({ limit: '128kb' }));
+  const editGoal = (id, res) => {
+    const goal = state.goals.find((item) => item.id === id);
+    const group = goal && groupFor(goal.groupId);
+    if (!canView(group, res.locals.actor)) {
+      reject(res, 'Goal not found.', 404);
+      return;
+    }
+    if (editGroup(group, res)) return { goal, group };
+  };
+  const manageGroup = (group, res) => {
+    if (!editGroup(group, res)) return false;
+    if ((publicMode() || group.accountOwned) && group.memberIds[0] !== res.locals.actor) {
+      reject(res, 'Only the group owner can do that.', 403);
+      return false;
+    }
+    return true;
+  };
+  const uploadJson = express.json({ limit: '7mb', inflate: false });
+  const json = express.json({ limit: '128kb', inflate: false });
+  app.use('/api', (req, res, next) => {
+    (uploadRequest({ method: req.method, path: '/api' + req.path }) ? uploadJson : json)(req, res, next);
+  });
   mountAuth(app, {
     file,
     lookup: (id) => state.members.find((member) => member.id === id && member.account),
@@ -104,8 +122,12 @@ export function createApp(file = process.env.WISHBOOK_DATA_FILE || fileURLToPath
   });
   app.use((req, res, next) => {
     const requested = req.get('X-Wishbook-Member') || (req.method === 'GET' || req.method === 'HEAD' ? req.query.as : undefined);
-    if (!res.locals.accountMember && req.get('X-Wishbook-Member')?.startsWith('account-')) return reject(res, 'Sign in again.', 401);
-    res.locals.actor = res.locals.accountMember?.id ?? (state.members.some((member) => member.id === requested && !member.account) ? requested : 'yuki');
+    if (!publicMode() && !res.locals.accountMember && req.get('X-Wishbook-Member')?.startsWith('account-')) return reject(res, 'Sign in again.', 401);
+    res.locals.actor = res.locals.accountMember?.id ?? (publicMode() ? '' : state.members.some((member) => member.id === requested && !member.account) ? requested : 'yuki');
+    next();
+  });
+  app.use('/api', (req, res, next) => {
+    if (publicMode() && !res.locals.accountMember && !['GET', 'HEAD', 'OPTIONS'].includes(req.method)) return reject(res, 'Sign in to make changes.', 401);
     next();
   });
   app.get('/api/state', (_req, res) => res.json(viewState(state, res.locals.actor)));
@@ -148,7 +170,7 @@ export function createApp(file = process.env.WISHBOOK_DATA_FILE || fileURLToPath
 
   app.patch('/api/groups/:id', (req, res) => {
     const group = groupFor(req.params.id);
-    if (!editGroup(group, res)) return;
+    if (!manageGroup(group, res)) return;
     const name = clean(req.body?.name);
     const { visibility = group.visibility, photo } = req.body ?? {};
     if (!name || name.length > 80) return reject(res, 'Enter a group name of up to 80 characters.');
@@ -160,7 +182,7 @@ export function createApp(file = process.env.WISHBOOK_DATA_FILE || fileURLToPath
   });
 
   app.delete('/api/groups/:id', (req, res) => {
-    if (!editGroup(groupFor(req.params.id), res)) return;
+    if (!manageGroup(groupFor(req.params.id), res)) return;
     const groups = state.groups.filter(({ id }) => id !== req.params.id);
     commit({ ...state, groups, goals: state.goals.filter((goal) => goal.groupId !== req.params.id),
       checkins: state.checkins.filter((item) => item.groupId !== req.params.id),
@@ -179,10 +201,12 @@ export function createApp(file = process.env.WISHBOOK_DATA_FILE || fileURLToPath
 
   app.post('/api/groups/:id/members', (req, res) => {
     const group = groupFor(req.params.id);
-    if (!editGroup(group, res)) return;
+    if (!manageGroup(group, res)) return;
     const name = clean(req.body?.name);
     const existing = state.members.find((member) => member.id === req.body?.memberId);
-    if (req.body?.memberId && !existing) return reject(res, 'Member not found.', 404);
+    if (req.body?.memberId && (!existing || ((publicMode() || group.accountOwned) &&
+      !viewState(state, res.locals.actor).members.some((member) => member.id === existing.id)))) return reject(res, 'Member not found.', 404);
+    if ((publicMode() || group.accountOwned) && !existing) return reject(res, 'Choose an existing signed-in member.');
     if (group.accountOwned && existing && !existing.account) return reject(res, 'Choose a signed-in member.');
     if (!existing && (!name || name.length > 60)) return reject(res, 'Enter a name of up to 60 characters.');
     const member = existing ?? {
@@ -195,7 +219,7 @@ export function createApp(file = process.env.WISHBOOK_DATA_FILE || fileURLToPath
   });
 
   function removeMember(group, memberId, res) {
-    if (!editGroup(group, res)) return;
+    if (memberId === res.locals.actor ? !editGroup(group, res) : !manageGroup(group, res)) return;
     if (!group.memberIds.includes(memberId)) return reject(res, 'Group member not found.', 404);
     if (group.memberIds.length === 1) return reject(res, 'A group needs at least one member. Delete the group instead.');
     commit({ ...state, groups: state.groups.map((item) => item === group ? { ...group, memberIds: group.memberIds.filter((id) => id !== memberId) } : item),
@@ -221,6 +245,7 @@ export function createApp(file = process.env.WISHBOOK_DATA_FILE || fileURLToPath
     const actor = membershipActor(req, res);
     if (!actor) return;
     if (!group) return reject(res, 'Group not found.', 404);
+    if ((publicMode() || group.accountOwned) && !canView(group, actor)) return reject(res, 'Group not found.', 404);
     if (group.visibility !== 'public') return reject(res, 'Private groups are invite-only.', 403);
     if (group.accountOwned && !res.locals.accountMember) return reject(res, 'Sign in to join this group.', 403);
     if (group.memberIds.includes(actor)) return reject(res, 'You already belong to this group.', 409);
@@ -231,6 +256,7 @@ export function createApp(file = process.env.WISHBOOK_DATA_FILE || fileURLToPath
     const { groupId, authorId, year, category, notes, titles } = req.body ?? {};
     const group = groupFor(groupId);
     if (!editGroup(group, res)) return;
+    if ((publicMode() || group.accountOwned) && authorId !== res.locals.actor) return reject(res, 'Write goals as yourself.', 403);
     if (!group?.memberIds.includes(authorId) || !validYear(year) || !categories.includes(category)) {
       return reject(res, 'Choose a group, member, year, and category.');
     }
@@ -250,9 +276,10 @@ export function createApp(file = process.env.WISHBOOK_DATA_FILE || fileURLToPath
   });
 
   app.patch('/api/goals/:id', (req, res) => {
-    const original = state.goals.find(({ id }) => id === req.params.id);
-    if (!original) return reject(res, 'Goal not found.', 404);
-    if (!editGroup(groupFor(original.groupId), res)) return;
+    const editable = editGoal(req.params.id, res);
+    if (!editable) return;
+    const { goal: original, group } = editable;
+    if ((publicMode() || group.accountOwned) && original.authorId !== res.locals.actor) return reject(res, 'Only the author can edit this goal.', 403);
     const { title, notes, category, status, yearEndNote, undoRollover } = req.body ?? {};
     if (title !== undefined && !validGoalTitle(clean(title))) return reject(res, `Enter a goal up to ${MAX_GOAL_TITLE_LENGTH} characters.`);
     if ((notes !== undefined && (typeof notes !== 'string' || clean(notes).length > 2000)) ||
@@ -288,9 +315,9 @@ export function createApp(file = process.env.WISHBOOK_DATA_FILE || fileURLToPath
   });
 
   app.post('/api/goals/:id/reactions', (req, res) => {
-    const goal = state.goals.find(({ id }) => id === req.params.id);
-    if (!goal) return reject(res, 'Goal not found.', 404);
-    if (!editGroup(groupFor(goal.groupId), res)) return;
+    const editable = editGoal(req.params.id, res);
+    if (!editable) return;
+    const { goal } = editable;
     const emoji = req.body?.emoji;
     if (!Object.hasOwn(emptyReactions(), emoji)) return reject(res, 'Choose a supported reaction.');
     const updated = { ...goal, updatedAt: clock(), reactions: { ...goal.reactions, [emoji]: goal.reactions[emoji] + 1 } };
@@ -298,9 +325,10 @@ export function createApp(file = process.env.WISHBOOK_DATA_FILE || fileURLToPath
   });
 
   app.delete('/api/goals/:id', (req, res) => {
-    const goal = state.goals.find(({ id }) => id === req.params.id);
-    if (!goal) return reject(res, 'Goal not found.', 404);
-    if (!editGroup(groupFor(goal.groupId), res)) return;
+    const editable = editGoal(req.params.id, res);
+    if (!editable) return;
+    const { goal, group } = editable;
+    if ((publicMode() || group.accountOwned) && goal.authorId !== res.locals.actor) return reject(res, 'Only the author can delete this goal.', 403);
     const goals = state.goals.filter(({ id }) => id !== req.params.id);
     commit({ ...state, goals }, res);
   });

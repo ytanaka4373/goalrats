@@ -3,8 +3,8 @@ import { ArrowLeft, ArrowRight, Check, ChevronLeft, ChevronRight, Circle, Clock3
 import { Avatar, AvatarStack, GroupIcon, Reactions, RolloverDialog } from './components';
 import { completion, hasRolloverCopy, statuses, type Cheer, type Goal, type Group, type Member, type Mutation, type Status } from './model';
 
-export function Walkthrough({ group, members, goals, allGoals, year, mutate, onClose, onNextYear, onAddGoal, onAnnualRecap }: {
-  group: Group; members: Member[]; goals: Goal[]; allGoals: Goal[]; year: number; mutate: Mutation; onClose: () => void; onNextYear: () => void; onAddGoal: () => void; onAnnualRecap: () => void;
+export function Walkthrough({ group, members, goals, allGoals, year, editorId, mutate, onClose, onNextYear, onAddGoal, onAnnualRecap }: {
+  group: Group; members: Member[]; goals: Goal[]; allGoals: Goal[]; year: number; editorId?: string; mutate: Mutation; onClose: () => void; onNextYear: () => void; onAddGoal: () => void; onAnnualRecap: () => void;
 }) {
   const [stage, setStage] = useState<'intro' | 'review' | 'recap'>('intro');
   const [shuffle, setShuffle] = useState(false);
@@ -23,6 +23,7 @@ export function Walkthrough({ group, members, goals, allGoals, year, mutate, onC
   const envelope = useRef<HTMLButtonElement>(null);
   const inFlight = useRef(false);
   const goal = goals.find((item) => item.id === order[index]);
+  const canEdit = !editorId || editorId === goal?.authorId;
   const author = members.find((member) => member.id === goal?.authorId);
   const isRevealed = goal && revealed.includes(goal.id);
   const achieved = goals.filter((item) => item.status === 'achieved').length;
@@ -52,10 +53,10 @@ export function Walkthrough({ group, members, goals, allGoals, year, mutate, onC
     return () => window.clearTimeout(timer);
   }, [handoff]);
   useEffect(() => {
-    if (stage !== 'review' || !isRevealed || !goal || saving || error || undoStatus || memory.trim() === (goal.yearEndNote ?? '')) return;
+    if (stage !== 'review' || !canEdit || !isRevealed || !goal || saving || error || undoStatus || memory.trim() === (goal.yearEndNote ?? '')) return;
     const timer = window.setTimeout(() => void save(), 650);
     return () => window.clearTimeout(timer);
-  }, [stage, isRevealed, goal, memory, saving, error, undoStatus]);
+  }, [stage, canEdit, isRevealed, goal, memory, saving, error, undoStatus]);
   useEffect(() => {
     function keydown(e: KeyboardEvent) {
       if (undoStatus || document.querySelector('dialog[open]') || e.altKey || e.ctrlKey || e.metaKey || e.isComposing || e.defaultPrevented) return;
@@ -89,7 +90,7 @@ export function Walkthrough({ group, members, goals, allGoals, year, mutate, onC
 
   async function save(status?: Status, undoRollover?: 'keep' | 'remove') {
     if (inFlight.current) return false;
-    if (!goal) return true;
+    if (!goal || !canEdit) return true;
     const dirty = memory.trim() !== (goal.yearEndNote ?? '');
     if (!dirty && !status) return true;
     inFlight.current = true;
@@ -186,17 +187,17 @@ export function Walkthrough({ group, members, goals, allGoals, year, mutate, onC
               <p className="handwritten">Metas {year} — {author.name}</p>
               <span className="category-tag">{goal.category}</span>
               <h2>{goal.title}</h2>{goal.notes && <p className="goal-notes">{goal.notes}</p>}
-              <div className="review-actions">
+              {canEdit && <div className="review-actions">
                 <button className="button review-status achieved" aria-pressed={goal.status === 'achieved'} disabled={saving} onClick={() => setStatus('achieved')}><PartyPopper size={16} /> Achieved!</button>
                 <button className="button review-status in_progress" aria-pressed={goal.status === 'in_progress'} disabled={saving} onClick={() => setStatus('in_progress')}><Clock3 size={16} /> In progress / Partial</button>
                 <button className="button review-status rolled_over" aria-pressed={goal.status === 'rolled_over'} disabled={saving} onClick={() => setStatus('rolled_over')}><RotateCcw size={16} /> Roll over to {year + 1}</button>
                 <button className="button review-status not_started" aria-pressed={goal.status === 'not_started'} disabled={saving} onClick={() => setStatus('not_started')}><Circle size={16} /> Not started</button>
-              </div>
+              </div>}
               <p className="field-hint" aria-live="polite">Current status: {statuses[goal.status]}</p>
               <div className="walk-cheers"><Reactions item={goal} disabled={saving} onReaction={(emoji) => void cheer(emoji)} /></div>
-              <div className="memory-field"><label>Year-end memory <span className="optional">(optional)</span><textarea id="year-end-memory" name="yearEndNote" rows={3} maxLength={2000} value={memory} readOnly={leaving} onChange={(e) => { setMemory(e.target.value); setError(''); }} /></label>
+              {canEdit ? <div className="memory-field"><label>Year-end memory <span className="optional">(optional)</span><textarea id="year-end-memory" name="yearEndNote" rows={3} maxLength={2000} value={memory} readOnly={leaving} onChange={(e) => { setMemory(e.target.value); setError(''); }} /></label>
                 <p className="field-hint" aria-live="polite">{memory.trim() !== (goal.yearEndNote ?? '') ? (saving ? 'Saving…' : 'Autosaves') : goal.yearEndNote ? 'Saved' : 'Autosaves'}</p>
-              </div>
+              </div> : goal.yearEndNote && <p className="goal-notes">{goal.yearEndNote}</p>}
             </div>}
         </>}
         {error && <p className="error" role="alert">{error}</p>}

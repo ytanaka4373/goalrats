@@ -1,0 +1,31 @@
+app = "goalrats"
+primary_region = "iad"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  NODE_ENV = "production"
+  PORT = "8080"
+  DATA_DIR = "/data"
+  ALLOW_PREVIEW_AUTH = "false"
+  TRUST_PROXY_HOPS = "1"
+
+[deploy]
+  strategy = "immediate"
+
+[[mounts]]
+  source = "goalrats_data"
+  destination = "/data"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_start_machines = true
+  auto_stop_machines = "off"
+
+  [[http_service.checks]]
+    method = "GET"
+    path = "/api/auth/me"
+    interval = "15s"
+    timeout = "2s"

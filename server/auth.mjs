@@ -1,6 +1,7 @@
 import { createHash, createHmac, randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { decodePhoto } from './checkins.mjs';
+import { origin, publicMode } from './security.mjs';
 
 const providers = {
   google: {
@@ -25,16 +26,9 @@ const deliveryWindow = 60 * 60 * 1000;
 const token = () => randomBytes(32).toString('base64url');
 const jsonHeaders = { Accept: 'application/json' };
 
-function origin(req) {
-  if (process.env.APP_BASE_URL) return new URL(process.env.APP_BASE_URL).origin;
-  const https = new URL(`https://${req.get('Host')}`).origin;
-  return req.secure || req.get('X-Forwarded-Proto') === 'https' || req.get('Origin') === https
-    ? https : new URL(`http://${req.get('Host')}`).origin;
-}
-
 function cookieOptions(req, name, path = '/') {
   const secure = origin(req).startsWith('https:');
-  return { httpOnly: true, sameSite: secure && name !== stateCookie ? 'none' : 'lax', secure, path,
+  return { httpOnly: true, sameSite: secure && !publicMode() && name !== stateCookie ? 'none' : 'lax', secure, path,
     partitioned: secure && name === previewCookie };
 }
 
@@ -61,7 +55,7 @@ function profile(name, email) {
 function emailConfig() {
   const apiKey = process.env.RESEND_API_KEY?.trim();
   const from = process.env.EMAIL_FROM?.trim();
-  return { apiKey, from, delivery: apiKey && from ? 'resend' : apiKey || from ? 'unavailable' : 'preview' };
+  return { apiKey, from, delivery: apiKey && from ? 'resend' : apiKey || from || publicMode() ? 'unavailable' : 'preview' };
 }
 
 function profilePhoto(picture) {
@@ -91,12 +85,15 @@ export function mountAuth(app, { file, register, lookup }) {
   }
   if (!existsSync(authFile)) save();
   const sign = (value) => createHmac('sha256', store.secret).update(value).digest('base64url');
-  const signed = (name, value) => `${value}.${sign(`${name}:${value}`)}`;
+  const sessionSecret = process.env.SESSION_SECRET || store.secret;
+  if (Buffer.byteLength(sessionSecret) < 32) throw new Error('SESSION_SECRET must be at least 32 bytes.');
+  const signCookie = (name, value) => createHmac('sha256', name === previewCookie ? store.secret : sessionSecret).update(`${name}:${value}`).digest('base64url');
+  const signed = (name, value) => `${value}.${signCookie(name, value)}`;
   function verify(name, value) {
     if (!value) return;
     const [data, signature, ...rest] = value.split('.');
     if (!data || !signature || rest.length) return;
-    const expected = Buffer.from(sign(`${name}:${data}`));
+    const expected = Buffer.from(signCookie(name, data));
     const actual = Buffer.from(signature);
     if (expected.length === actual.length && timingSafeEqual(expected, actual)) return data;
   }
@@ -108,7 +105,7 @@ export function mountAuth(app, { file, register, lookup }) {
     res.cookie(name, signed(name, value), { ...cookieOptions(req, name, path), maxAge });
   }
   function sessionIds(req) {
-    const bearer = req.get('Authorization')?.match(/^Bearer ([\w.-]+)$/i)?.[1];
+    const bearer = !publicMode() && req.get('Authorization')?.match(/^Bearer ([\w.-]+)$/i)?.[1];
     return [readCookie(req, sessionCookie), verify(sessionCookie, bearer)];
   }
   function startSession(req, res, member) {
@@ -117,29 +114,22 @@ export function mountAuth(app, { file, register, lookup }) {
     store.sessions[id] = { memberId: member.id, expires: Date.now() + sessionAge };
     save();
     setCookie(req, res, sessionCookie, id, sessionAge);
-    return signed(sessionCookie, id);
+    return publicMode() ? undefined : signed(sessionCookie, id);
   }
   const userOf = (member) => member ? { id: member.id, name: member.name, provider: member.account.provider, preview: member.account.preview } : null;
   const status = (res) => ({
     user: userOf(res.locals.accountMember),
     providers: { google: Boolean(credentials('google')), linkedin: Boolean(credentials('linkedin')) },
     emailDelivery: emailConfig().delivery,
+    previewAllowed: !publicMode(),
   });
 
   app.use((req, res, next) => {
     for (const id of sessionIds(req)) {
       const session = id && store.sessions[id];
-      if (session?.expires > Date.now()) res.locals.accountMember = lookup(session.memberId);
+      const member = session?.expires > Date.now() ? lookup(session.memberId) : undefined;
+      if (member && (!publicMode() || !member.account.preview)) res.locals.accountMember = member;
       if (res.locals.accountMember) break;
-    }
-    next();
-  });
-  app.use('/api', (req, res, next) => {
-    const source = req.get('Origin');
-    const authPost = req.method === 'POST' && req.path.startsWith('/auth/');
-    const accountWrite = res.locals.accountMember && !['GET', 'HEAD', 'OPTIONS'].includes(req.method);
-    if ((authPost || accountWrite) && ((source && source !== origin(req)) || (!source && req.get('Sec-Fetch-Site') === 'cross-site'))) {
-      return res.status(403).json({ error: 'Open GoalRats directly to continue.' });
     }
     next();
   });
@@ -220,6 +210,7 @@ export function mountAuth(app, { file, register, lookup }) {
     res.json({ ...status(res), sessionToken });
   });
   app.post('/api/auth/demo-signin', (req, res) => {
+    if (publicMode()) return res.status(403).json({ error: 'Preview sign-in is disabled.' });
     const { provider, name, email, photo } = req.body ?? {};
     if (!Object.hasOwn(providers, provider)) return res.status(400).json({ error: 'Choose Google or LinkedIn.' });
     if (credentials(provider)) return res.status(403).json({ error: 'Use the provider to sign in.' });
