@@ -11,6 +11,7 @@ import { goalTitleLength, MAX_GOAL_TITLE_LENGTH } from '../src/goal-title.mjs';
 import { goalCopies } from '../src/shared-goals.mjs';
 import { clientEvents, countEvent, metricsSnapshot } from './metrics.mjs';
 import { localStorage, postgresStorage } from './storage.mjs';
+import { blobStorage } from './blob-storage.mjs';
 
 const categories = ['Travel', 'Health', 'Career', 'Creative', 'Relationships', 'Money', 'Fun'];
 const statuses = ['not_started', 'in_progress', 'achieved', 'rolled_over'];
@@ -57,14 +58,15 @@ function initialize(key, value) {
   return value ? withUnexpectedMoments(migrateDiscovery(value)) : seed();
 }
 
-export async function createPersistentApp({ requirePostgres = false } = {}) {
+export async function createPersistentApp({ requirePersistentStorage = false } = {}) {
   const connectionString = process.env.POSTGRES_URL || process.env.DATABASE_URL;
   if (connectionString) {
     const storage = await postgresStorage(connectionString, initialize);
     try { return createApp(undefined, storage); }
     catch (error) { await storage.close(); throw error; }
   }
-  if (requirePostgres) throw new Error('Set POSTGRES_URL or DATABASE_URL for Vercel.');
+  if (process.env.BLOB_READ_WRITE_TOKEN) return createApp(undefined, await blobStorage(initialize));
+  if (requirePersistentStorage) throw new Error('Configure Postgres or a private Vercel Blob store.');
   return createApp();
 }
 

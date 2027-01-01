@@ -59,10 +59,67 @@ export function unavailable(_req, res) {
   res.status(503).json({ error: 'GoalRats storage is temporarily unavailable.' });
 }
 
+export function scopedStorage(authSecret, open) {
+  const scope = new AsyncLocalStorage();
+  async function middleware(req, res, next) {
+    const write = !['GET', 'HEAD', 'OPTIONS'].includes(req.method);
+    let transaction;
+    try { transaction = await open(write); }
+    catch {
+      console.error('[storage] Could not load GoalRats data.');
+      return unavailable(req, res);
+    }
+    const { values } = transaction;
+    const dirty = new Set();
+    const images = new Map();
+    const end = res.end;
+    let finished = false;
+
+    async function finish(commit, args) {
+      if (finished) return;
+      finished = true;
+      try { await transaction.finish(commit, dirty, images); }
+      catch {
+        console.error('[storage] Could not finish the GoalRats transaction.');
+        if (!res.destroyed) {
+          res.end = end;
+          res.removeHeader('ETag');
+          res.removeHeader('Content-Length');
+          res.removeHeader('Content-Type');
+          unavailable(req, res);
+        }
+        return;
+      }
+      if (args && !res.destroyed) end.apply(res, args);
+    }
+    res.once('close', () => { void finish(false); });
+    if (res.destroyed) return finish(false);
+    // Express prepares headers and body before end; only send them after a durable commit.
+    res.end = function (...args) {
+      void finish(!res.locals.storageFailed, args);
+      return res;
+    };
+    scope.run({ transaction, values, dirty, images }, next);
+  }
+
+  return {
+    authSecret,
+    middleware,
+    get: (key) => scope.getStore().values[key],
+    set(key, value) {
+      const { values, dirty } = scope.getStore();
+      values[key] = value;
+      dirty.add(key);
+    },
+    addPhoto(name, type, bytes) { scope.getStore().images.set(name, { type, bytes }); },
+    deletePhoto(name) { scope.getStore().images.set(name, null); },
+    getPhoto: (name) => scope.getStore().transaction.getPhoto(name),
+  };
+}
+
 export async function postgresStorage(connectionString, initialize) {
   const pool = new pg.Pool({ connectionString, max: 4, connectionTimeoutMillis: 5000, allowExitOnIdle: true });
   pool.on('error', () => console.error('[storage] Idle Postgres connection failed.'));
-  const scope = new AsyncLocalStorage();
   let authSecret;
 
   async function begin(write) {
@@ -104,75 +161,39 @@ export async function postgresStorage(connectionString, initialize) {
     throw error;
   }
 
-  async function middleware(req, res, next) {
-    const write = !['GET', 'HEAD', 'OPTIONS'].includes(req.method);
+  const storage = scopedStorage(authSecret, async (write) => {
     let client;
     let values;
     try {
       client = await begin(write);
       values = await load(client);
-    } catch {
+    } catch (error) {
       client?.release(true);
-      console.error('[storage] Could not load GoalRats data.');
-      return unavailable(req, res);
+      throw error;
     }
-    const dirty = new Set();
-    const images = new Map();
-    const end = res.end;
-    let finished = false;
-
-    async function finish(commit, args) {
-      if (finished) return;
-      finished = true;
-      try {
-        if (commit) {
-          for (const key of dirty) await client.query(writeKey, [key, JSON.stringify(values[key])]);
-          for (const [name, image] of images) {
-            if (image) await client.query('INSERT INTO goalrats_uploads (name, content_type, data) VALUES ($1, $2, $3)', [name, image.type, image.bytes]);
-            else await client.query('DELETE FROM goalrats_uploads WHERE name = $1', [name]);
-          }
-          await client.query('COMMIT');
-        } else await client.query('ROLLBACK');
-      } catch {
-        client.release(true);
-        console.error('[storage] Could not finish the GoalRats transaction.');
-        if (!res.destroyed) {
-          res.end = end;
-          res.removeHeader('ETag');
-          res.removeHeader('Content-Length');
-          res.removeHeader('Content-Type');
-          unavailable(req, res);
+    return {
+      values,
+      async finish(commit, dirty, images) {
+        try {
+          if (commit) {
+            for (const key of dirty) await client.query(writeKey, [key, JSON.stringify(values[key])]);
+            for (const [name, image] of images) {
+              if (image) await client.query('INSERT INTO goalrats_uploads (name, content_type, data) VALUES ($1, $2, $3)', [name, image.type, image.bytes]);
+              else await client.query('DELETE FROM goalrats_uploads WHERE name = $1', [name]);
+            }
+            await client.query('COMMIT');
+          } else await client.query('ROLLBACK');
+        } catch (error) {
+          client.release(true);
+          throw error;
         }
-        return;
-      }
-      client.release();
-      if (args && !res.destroyed) end.apply(res, args);
-    }
-    res.once('close', () => { void finish(false); });
-    if (res.destroyed) return finish(false);
-    // Express prepares headers and body before end; only send them after a durable commit.
-    res.end = function (...args) {
-      void finish(!res.locals.storageFailed, args);
-      return res;
+        client.release();
+      },
+      async getPhoto(name) {
+        const { rows } = await client.query('SELECT content_type AS type, data FROM goalrats_uploads WHERE name = $1', [name]);
+        return rows[0];
+      },
     };
-    scope.run({ client, values, dirty, images }, next);
-  }
-
-  return {
-    authSecret,
-    middleware,
-    get: (key) => scope.getStore().values[key],
-    set(key, value) {
-      const { values, dirty } = scope.getStore();
-      values[key] = value;
-      dirty.add(key);
-    },
-    addPhoto(name, type, bytes) { scope.getStore().images.set(name, { type, bytes }); },
-    deletePhoto(name) { scope.getStore().images.set(name, null); },
-    async getPhoto(name) {
-      const { rows } = await scope.getStore().client.query('SELECT content_type AS type, data FROM goalrats_uploads WHERE name = $1', [name]);
-      return rows[0];
-    },
-    close: () => pool.end(),
-  };
+  });
+  return { ...storage, close: () => pool.end() };
 }

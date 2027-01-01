@@ -20,7 +20,7 @@ Open http://localhost:3000. The Express server serves both the frontend and API 
 - Open **Check-ins** in a group to post a small win with an optional photo, cheer, or comment. **Leaderboard** counts 10 points per check-in, 25 per achieved goal, and uses your active UTC-day streak to break ties.
 - Open **Social Feed** to browse check-ins across your groups and public groups. Use **Discover Public Groups** to preview or join a group. Join before posting check-ins, cheers, or comments there.
 - Choose **Public** or **Private** when creating a group or in **Manage group**. In the acting-as view, public groups can be read and joined by any demo member; private groups are only shown to their members. Legacy groups without a visibility setting stay private.
-- Photos (JPG, PNG, GIF, or WebP up to 5 MB locally, or 3 MB on Vercel) live beside local data in `uploads/` or in Postgres when configured. The first startup on an older data file adds example check-ins for its existing demo groups without replacing goals.
+- Photos (JPG, PNG, GIF, or WebP up to 5 MB locally, or 3 MB on Vercel) live beside local data in `uploads/`, in Postgres, or in private Vercel Blob. The first startup on an older data file adds example check-ins for its existing demo groups without replacing goals.
 
 ## Sign in
 
@@ -49,7 +49,7 @@ After building, run `node scripts/browser-e2e.mjs` with Chrome installed to veri
 
 | Hosting | Setup |
 | --- | --- |
-| Vercel | Import the GitHub repository as a Vite project and use Node.js 24. In **Storage → Create Database**, add Neon Postgres and connect it to the project’s Production environment; confirm it supplies `POSTGRES_URL` or `DATABASE_URL`. Set `APP_BASE_URL` and both Resend variables, then deploy from `main`. Vercel serves `dist/` and routes API/media to one Node function. That function returns `503` without Postgres instead of using ephemeral disk. |
+| Vercel | Import the GitHub repository as a Vite project and use Node.js 24. Connect Neon Postgres (`POSTGRES_URL` or `DATABASE_URL`) or a **private** Vercel Blob store (`BLOB_READ_WRITE_TOKEN`) to Production only. Postgres takes precedence; switching backends does not migrate data. Set `APP_BASE_URL` if using a canonical origin, configure both Resend variables, and deploy from `main`. Vercel serves `dist/` and routes API/media to one Node function. Without remote storage the API returns `503`, never using ephemeral disk. |
 | Docker | `docker build -t goalrats .`, then `docker run --rm -p 8080:8080 --env-file .env -v goalrats-data:/data goalrats` (for local use set `APP_BASE_URL=http://localhost:8080`). On an existing or bind-mounted volume, ensure UID/GID `1000:1000` can write to `/data`. |
 | Render | Create a Blueprint from `render.yaml`, which provisions the disk. Supply `APP_BASE_URL` and add provider secrets in the service settings. |
 | Fly.io | Set a unique app name and region in `fly.toml`, create one `goalrats_data` volume in that region, set the environment secrets, then deploy with `fly deploy --ha=false`. |

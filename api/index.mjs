@@ -16,7 +16,7 @@ export function createHandler() {
       url.searchParams.delete('__goalrats_route');
       req.url = path + url.search;
     }
-    ready ??= createPersistentApp({ requirePostgres: process.env.VERCEL === '1' }).catch((error) => {
+    ready ??= createPersistentApp({ requirePersistentStorage: process.env.VERCEL === '1' }).catch((error) => {
       ready = undefined;
       throw error;
     });

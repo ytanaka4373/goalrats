@@ -5,7 +5,12 @@ import { mkdtemp, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { BlobPreconditionFailedError } from '@vercel/blob';
 import { createHandler } from '../api/index.mjs';
+import { blobStorage } from '../server/blob-storage.mjs';
+import { createApp } from '../server/index.mjs';
+import { initializeAuth } from '../server/auth.mjs';
+import { seed } from '../server/seed.mjs';
 
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg==', 'base64');
 const photo = `data:image/png;base64,${png.toString('base64')}`;
@@ -13,7 +18,7 @@ const cookie = (response, name) => response.headers.getSetCookie().find((item) =
 const dispatch = (path) => `/api/index?__goalrats_route=${encodeURIComponent(path)}`;
 
 function configure(t, options) {
-  const vars = { POSTGRES_URL: '', DATABASE_URL: '', VERCEL: '', NODE_ENV: 'production', ALLOW_PREVIEW_AUTH: 'true',
+  const vars = { POSTGRES_URL: '', DATABASE_URL: '', BLOB_READ_WRITE_TOKEN: '', VERCEL: '', NODE_ENV: 'production', ALLOW_PREVIEW_AUTH: 'true',
     RESEND_API_KEY: '', EMAIL_FROM: '', APP_BASE_URL: '', SESSION_SECRET: '', ...options };
   const previous = Object.fromEntries(Object.keys(vars).map((name) => [name, process.env[name]]));
   Object.assign(process.env, vars);
@@ -25,8 +30,8 @@ function configure(t, options) {
   });
 }
 
-async function serve(t) {
-  const server = createHandler().listen(0, '127.0.0.1');
+async function serve(t, handler = createHandler()) {
+  const server = handler.listen(0, '127.0.0.1');
   t.after(() => new Promise((resolve) => server.close(resolve)));
   await once(server, 'listening');
   const base = `http://127.0.0.1:${server.address().port}`;
@@ -52,13 +57,69 @@ test('The API handler falls back to SQLite locally and reopens the saved noteboo
   assert.ok(state.groups.some(({ id }) => id === group.id));
 });
 
-test('The Vercel handler fails closed without Postgres', async (t) => {
+test('The Vercel handler fails closed without persistent storage', async (t) => {
   configure(t, { VERCEL: '1' });
   const send = await serve(t);
   const response = await send('/api/auth/me');
   assert.equal(response.status, 503);
   assert.equal(response.headers.get('cache-control'), 'no-store');
   assert.deepEqual(await response.json(), { error: 'GoalRats storage is temporarily unavailable.' });
+});
+
+test('Private Blob serializes writes and retains auth and images across instances', async (t) => {
+  configure(t, {});
+  const objects = new Map();
+  let nextTag = 0;
+  let failCommit = false;
+  const blobs = {
+    async get(path, { access, useCache }) {
+      assert.equal(access, 'private');
+      assert.equal(useCache, false);
+      const blob = objects.get(path);
+      return blob && { blob, stream: new Response(blob.data).body };
+    },
+    async put(path, data, { access, allowOverwrite, contentType, ifMatch }) {
+      assert.equal(access, 'private');
+      const old = objects.get(path);
+      if ((old && !allowOverwrite) || (ifMatch && old?.etag !== ifMatch)) throw new BlobPreconditionFailedError();
+      if (failCommit && path.endsWith('.json') && !JSON.parse(data).lease) throw new Error('Test: store write failed');
+      const blob = { contentType, data, etag: String(++nextTag) };
+      objects.set(path, blob);
+      return blob;
+    },
+    async del(paths) { for (const path of paths) objects.delete(path); },
+  };
+  const initialize = (key) => key === 'auth' ? initializeAuth() : seed();
+  const instance = async () => serve(t, createApp(undefined, await blobStorage(initialize, blobs)));
+  const [first, second] = await Promise.all([instance(), instance()]);
+  const email = 'blob-test@example.test';
+  const request = await first('/api/auth/email/request-code', 'POST', { email, name: 'Blob Friend' });
+  assert.equal(request.status, 200);
+  const { previewCode } = await request.json();
+  const verified = await second('/api/auth/email/verify-code', 'POST', { email, code: previewCode, photo },
+    { Cookie: cookie(request, 'goalrats_preview') });
+  assert.equal(verified.status, 200);
+  const auth = { Cookie: cookie(verified, 'goalrats_session') };
+  const names = ['Blob friends', 'Blob runners'];
+  const created = await Promise.all([first, second].map((send, i) => send('/api/groups', 'POST', { name: names[i], photo }, auth)));
+  assert.deepEqual(created.map(({ status }) => status), [200, 200]);
+  const restarted = await instance();
+  const state = await (await restarted('/api/state', 'GET', undefined, auth)).json();
+  const groups = state.groups.filter(({ name }) => names.includes(name));
+  assert.equal(groups.length, 2);
+  const group = groups[0];
+  assert.equal((await restarted(group.imageUrl)).status, 404);
+  const media = await restarted(group.imageUrl, 'GET', undefined, auth);
+  assert.equal(media.headers.get('content-type'), 'image/png');
+  assert.deepEqual(Buffer.from(await media.arrayBuffer()), png);
+  assert.equal((await first(`/api/groups/${group.id}`, 'DELETE', undefined, auth)).status, 200);
+  assert.ok(!objects.has(`goalrats${group.imageUrl}`));
+  failCommit = true;
+  const failed = await second('/api/groups', 'POST', { name: 'Not persisted' }, auth);
+  assert.equal(failed.status, 503);
+  assert.equal(failed.headers.get('cache-control'), 'no-store');
+  const latest = await (await first('/api/state', 'GET', undefined, auth)).json();
+  assert.ok(!latest.groups.some(({ name }) => name === 'Not persisted'));
 });
 
 const database = process.env.GOALRATS_TEST_DATABASE_URL;
