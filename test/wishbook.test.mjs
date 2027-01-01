@@ -94,6 +94,36 @@ test('Preview sign-in is browser-scoped; sessions persist and sign-out revokes t
   assert.notEqual((await other.json()).user.id, user.id);
 });
 
+test('HTTPS embeds can sign in and use a preview session without third-party cookies', async (t) => {
+  const origin = 'https://wishbook--i9cv4gou.preview.devinapps.com';
+  providerEnv(t, { APP_BASE_URL: origin });
+  const { url } = await setup(t);
+  const headers = { Origin: origin, 'Sec-Fetch-Site': 'cross-site', 'Content-Type': 'application/json' };
+  const me = (authorization) => fetch(`${url}/api/auth/me`, { headers: { Authorization: authorization } }).then((res) => res.json());
+  for (const provider of ['google', 'linkedin']) {
+    const signed = await fetch(`${url}/api/auth/demo-signin`, { method: 'POST', headers,
+      body: JSON.stringify({ provider, name: 'Embedded User', email: 'embedded@example.test', photo }) });
+    assert.equal(signed.status, 200);
+    const cookies = signed.headers.getSetCookie();
+    assert.match(cookies.find((value) => value.startsWith('goalrats_session=')), /HttpOnly; Secure; SameSite=None/);
+    assert.match(cookies.find((value) => value.startsWith('goalrats_preview=')), /Secure; Partitioned; SameSite=None/);
+    const { user, sessionToken } = await signed.json();
+    const authorization = `Bearer ${sessionToken}`;
+    assert.equal(user.provider, provider);
+    assert.deepEqual((await me(authorization)).user, user);
+    assert.equal((await me(authorization + 'x')).user, null);
+    const state = await fetch(`${url}/api/state`, { headers: { Authorization: authorization, 'X-Wishbook-Member': user.id } });
+    assert.equal(state.status, 200);
+    const { avatarUrl } = (await state.json()).members.find(({ id }) => id === user.id);
+    assert.equal((await fetch(url + avatarUrl, { headers: { Authorization: authorization } })).status, 200);
+    const logout = (extra = {}) => fetch(`${url}/api/auth/logout`, { method: 'POST', headers: { ...headers, Authorization: authorization, ...extra } });
+    assert.equal((await logout({ Origin: 'https://other.example' })).status, 403);
+    assert.deepEqual((await me(authorization)).user, user);
+    assert.equal((await logout()).status, 200);
+    assert.equal((await me(authorization)).user, null);
+  }
+});
+
 test('Configured Google and LinkedIn exchange a valid callback and store the provider profile photo', async (t) => {
   providerEnv(t, { GOOGLE_CLIENT_ID: 'test-google', GOOGLE_CLIENT_SECRET: 'fake-google', LINKEDIN_CLIENT_ID: 'test-linkedin',
     LINKEDIN_CLIENT_SECRET: 'fake-linkedin', APP_BASE_URL: 'https://goals.example.test' });

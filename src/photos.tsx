@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useId, useRef, useState } from 'react';
 import { ImagePlus } from 'lucide-react';
+import { sessionHeaders } from './session';
 
 export const PhotoActor = createContext('');
 export const maxPhoto = 5 * 1024 * 1024;
@@ -21,7 +22,27 @@ export function photoPayload(photo: File | null | undefined) {
 
 export function usePhotoUrl(url?: string) {
   const actor = useContext(PhotoActor);
-  return url?.startsWith('/uploads/') && actor ? `${url}?as=${encodeURIComponent(actor)}` : url;
+  const upload = url?.startsWith('/uploads/');
+  const authorization = !actor && upload ? sessionHeaders()?.Authorization : undefined;
+  const [photo, setPhoto] = useState<{ source: string; objectUrl: string }>();
+  useEffect(() => {
+    if (!url || !authorization) return;
+    const controller = new AbortController();
+    let objectUrl: string | undefined;
+    fetch(url, { headers: { Authorization: authorization }, signal: controller.signal }).then((response) => {
+      if (response.ok) return response.blob();
+    }).then((blob) => {
+      if (!blob || controller.signal.aborted) return;
+      objectUrl = URL.createObjectURL(blob);
+      setPhoto({ source: url, objectUrl });
+    }).catch(() => {});
+    return () => {
+      controller.abort();
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [url, authorization]);
+  if (authorization) return photo?.source === url ? photo?.objectUrl : undefined;
+  return upload && actor ? `${url}?as=${encodeURIComponent(actor)}` : url;
 }
 
 export function PhotoField({ label, current, photo, onChange }: {

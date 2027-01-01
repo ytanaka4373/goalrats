@@ -24,13 +24,16 @@ const token = () => randomBytes(32).toString('base64url');
 const jsonHeaders = { Accept: 'application/json' };
 
 function origin(req) {
-  return process.env.APP_BASE_URL
-    ? new URL(process.env.APP_BASE_URL).origin
-    : new URL(`${req.secure || req.get('X-Forwarded-Proto') === 'https' ? 'https' : 'http'}://${req.get('Host')}`).origin;
+  if (process.env.APP_BASE_URL) return new URL(process.env.APP_BASE_URL).origin;
+  const https = new URL(`https://${req.get('Host')}`).origin;
+  return req.secure || req.get('X-Forwarded-Proto') === 'https' || req.get('Origin') === https
+    ? https : new URL(`http://${req.get('Host')}`).origin;
 }
 
-function cookieOptions(req, path = '/') {
-  return { httpOnly: true, sameSite: 'lax', secure: origin(req).startsWith('https:'), path };
+function cookieOptions(req, name, path = '/') {
+  const secure = origin(req).startsWith('https:');
+  return { httpOnly: true, sameSite: secure && name !== stateCookie ? 'none' : 'lax', secure, path,
+    partitioned: secure && name === previewCookie };
 }
 
 function credentials(provider) {
@@ -65,8 +68,8 @@ export function mountAuth(app, { file, register, lookup }) {
   }
   if (!existsSync(authFile)) save();
   const sign = (value) => createHmac('sha256', store.secret).update(value).digest('base64url');
-  function readCookie(req, name) {
-    const value = req.headers.cookie?.split(/;\s*/).find((part) => part.startsWith(`${name}=`))?.slice(name.length + 1);
+  const signed = (name, value) => `${value}.${sign(`${name}:${value}`)}`;
+  function verify(name, value) {
     if (!value) return;
     const [data, signature, ...rest] = value.split('.');
     if (!data || !signature || rest.length) return;
@@ -74,17 +77,24 @@ export function mountAuth(app, { file, register, lookup }) {
     const actual = Buffer.from(signature);
     if (expected.length === actual.length && timingSafeEqual(expected, actual)) return data;
   }
-  function setCookie(req, res, name, value, maxAge, path) {
-    res.cookie(name, `${value}.${sign(`${name}:${value}`)}`, { ...cookieOptions(req, path), maxAge });
+  function readCookie(req, name) {
+    const value = req.headers.cookie?.split(/;\s*/).find((part) => part.startsWith(`${name}=`))?.slice(name.length + 1);
+    return verify(name, value);
   }
-  function sessionId(req) { return readCookie(req, sessionCookie); }
+  function setCookie(req, res, name, value, maxAge, path) {
+    res.cookie(name, signed(name, value), { ...cookieOptions(req, name, path), maxAge });
+  }
+  function sessionIds(req) {
+    const bearer = req.get('Authorization')?.match(/^Bearer ([\w.-]+)$/i)?.[1];
+    return [readCookie(req, sessionCookie), verify(sessionCookie, bearer)];
+  }
   function startSession(req, res, member) {
-    const previous = sessionId(req);
-    if (previous) delete store.sessions[previous];
+    for (const previous of sessionIds(req)) if (previous) delete store.sessions[previous];
     const id = token();
     store.sessions[id] = { memberId: member.id, expires: Date.now() + sessionAge };
     save();
     setCookie(req, res, sessionCookie, id, sessionAge);
+    return signed(sessionCookie, id);
   }
   const userOf = (member) => member ? { id: member.id, name: member.name, provider: member.account.provider, preview: member.account.preview } : null;
   const status = (res) => ({
@@ -93,15 +103,19 @@ export function mountAuth(app, { file, register, lookup }) {
   });
 
   app.use((req, res, next) => {
-    const id = sessionId(req);
-    const session = id && store.sessions[id];
-    if (session?.expires > Date.now()) res.locals.accountMember = lookup(session.memberId);
+    for (const id of sessionIds(req)) {
+      const session = id && store.sessions[id];
+      if (session?.expires > Date.now()) res.locals.accountMember = lookup(session.memberId);
+      if (res.locals.accountMember) break;
+    }
     next();
   });
-  app.use('/api/auth', (req, res, next) => {
+  app.use('/api', (req, res, next) => {
     const source = req.get('Origin');
-    if (req.method === 'POST' && (req.get('Sec-Fetch-Site') === 'cross-site' || (source && source !== origin(req)))) {
-      return res.status(403).json({ error: 'Use GoalRats to sign in or out.' });
+    const authPost = req.method === 'POST' && req.path.startsWith('/auth/');
+    const accountWrite = res.locals.accountMember && !['GET', 'HEAD', 'OPTIONS'].includes(req.method);
+    if ((authPost || accountWrite) && ((source && source !== origin(req)) || (!source && req.get('Sec-Fetch-Site') === 'cross-site'))) {
+      return res.status(403).json({ error: 'Open GoalRats directly to continue.' });
     }
     next();
   });
@@ -118,14 +132,17 @@ export function mountAuth(app, { file, register, lookup }) {
     setCookie(req, res, previewCookie, browser, sessionAge);
     const key = sign(`preview:${browser}:${provider}:${details.email}`);
     const member = register({ provider, key, preview: true }, details.name, undefined, image);
-    startSession(req, res, member);
+    const sessionToken = startSession(req, res, member);
     res.locals.accountMember = member;
-    res.json(status(res));
+    res.json({ ...status(res), sessionToken });
   });
   app.post('/api/auth/logout', (req, res) => {
-    const id = sessionId(req);
-    if (id && store.sessions[id]) { delete store.sessions[id]; save(); }
-    res.clearCookie(sessionCookie, cookieOptions(req));
+    const active = sessionIds(req).filter((id) => id && Object.hasOwn(store.sessions, id));
+    if (active.length) {
+      for (const id of active) delete store.sessions[id];
+      save();
+    }
+    res.clearCookie(sessionCookie, cookieOptions(req, sessionCookie));
     res.locals.accountMember = undefined;
     res.json(status(res));
   });
@@ -151,30 +168,38 @@ export function mountAuth(app, { file, register, lookup }) {
     });
     app.get(callback, async (req, res) => {
       const data = readCookie(req, stateCookie);
-      res.clearCookie(stateCookie, cookieOptions(req, callback));
+      res.clearCookie(stateCookie, cookieOptions(req, stateCookie, callback));
       res.set('Cache-Control', 'no-store');
       const client = credentials(provider);
+      const fail = (reason) => {
+        console.warn(`[auth] ${provider} sign-in failed: ${reason}`);
+        return res.redirect('/?auth=failed');
+      };
+      let stage = 'callback validation';
       try {
         const saved = data && JSON.parse(Buffer.from(data, 'base64url').toString());
         if (!client || !saved || saved.expires < Date.now() || saved.state !== req.query.state ||
-          saved.redirect !== origin(req) + callback || typeof req.query.code !== 'string') return res.redirect('/?auth=failed');
+          saved.redirect !== origin(req) + callback || typeof req.query.code !== 'string') return fail(stage);
+        stage = 'token exchange';
         const body = new URLSearchParams({ grant_type: 'authorization_code', code: req.query.code,
           redirect_uri: saved.redirect, client_id: client.id, client_secret: client.secret });
         if (saved.verifier) body.set('code_verifier', saved.verifier);
         const exchange = await fetch(config.token, { method: 'POST', headers: jsonHeaders, body, redirect: 'error', signal: AbortSignal.timeout(10000) });
-        if (!exchange.ok) return res.redirect('/?auth=failed');
+        if (!exchange.ok) return fail(`${stage} (HTTP ${exchange.status})`);
         const { access_token: accessToken } = await exchange.json();
-        if (typeof accessToken !== 'string' || !accessToken) return res.redirect('/?auth=failed');
+        if (typeof accessToken !== 'string' || !accessToken) return fail(stage);
+        stage = 'provider profile';
         const info = await fetch(config.userinfo, { headers: { ...jsonHeaders, Authorization: `Bearer ${accessToken}` }, redirect: 'error', signal: AbortSignal.timeout(10000) });
-        if (!info.ok) return res.redirect('/?auth=failed');
+        if (!info.ok) return fail(`${stage} (HTTP ${info.status})`);
         const { sub, name, picture } = await info.json();
-        if (typeof sub !== 'string' || !sub || sub.length > 255) return res.redirect('/?auth=failed');
+        if (typeof sub !== 'string' || !sub || sub.length > 255) return fail(stage);
+        stage = 'account session';
         const displayName = typeof name === 'string' ? Array.from(name.trim()).slice(0, 60).join('') : '';
         const member = register({ provider, key: sign(`oauth:${provider}:${sub}`), preview: false }, displayName || (provider === 'google' ? 'Google member' : 'LinkedIn member'), profilePhoto(picture));
         startSession(req, res, member);
         res.redirect('/?group=home');
       } catch {
-        res.redirect('/?auth=failed');
+        fail(stage);
       }
     });
   }

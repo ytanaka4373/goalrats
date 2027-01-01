@@ -3,6 +3,7 @@ import { ArrowLeft } from 'lucide-react';
 import { Dialog } from './components';
 import { type Member, type Mutation } from './model';
 import { PhotoField, photoPayload } from './photos';
+import { sessionHeaders, setSessionToken } from './session';
 
 type Provider = 'google' | 'linkedin';
 export type Auth = {
@@ -10,14 +11,19 @@ export type Auth = {
   providers: Record<Provider, boolean>;
 };
 const providerNames = { google: 'Google', linkedin: 'LinkedIn' };
+const embedded = window.self !== window.top;
 
 export async function authRequest(path: string, method = 'GET', body?: object): Promise<Auth> {
   const response = await fetch(`/api/auth/${path}`, {
-    method, ...(body ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {}),
+    method, headers: { ...sessionHeaders(), ...(body ? { 'Content-Type': 'application/json' } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
   });
-  const result = await response.json();
-  if (!response.ok) throw new Error(result.error || 'Sign-in request failed.');
-  return result;
+  const result = await response.json().catch(() => null);
+  if (!response.ok || !result?.providers) throw new Error(result?.error || 'Sign-in is temporarily unavailable.');
+  const { sessionToken, ...auth } = result;
+  if (path === 'demo-signin' && embedded && typeof sessionToken === 'string') setSessionToken(sessionToken);
+  else if (!auth.user) setSessionToken();
+  return auth;
 }
 
 export function ProviderIcon({ provider }: { provider: Provider }) {
@@ -48,10 +54,9 @@ export function SignInDialog({ providers, onClose, onSignIn }: { providers: Auth
   }
   return <Dialog title={provider ? `${providerNames[provider]} preview sign-in` : 'Sign in'} onClose={() => { if (!busy) onClose(); }}>
     {!provider ? <div className="auth-options">
-      {(['google', 'linkedin'] as const).map((item) => <button key={item} className="button outline" onClick={() => {
-        if (providers[item]) window.location.assign(`/auth/${item}`);
-        else setProvider(item);
-      }}><ProviderIcon provider={item} /> Continue with {providerNames[item]}</button>)}
+      {(['google', 'linkedin'] as const).map((item) => providers[item]
+        ? <a key={item} className="button outline" href={`/auth/${item}`} target={embedded ? '_blank' : undefined} rel={embedded ? 'noopener' : undefined}><ProviderIcon provider={item} /> Continue with {providerNames[item]}{embedded && ' (new tab)'}</a>
+        : <button key={item} className="button outline" onClick={() => setProvider(item)}><ProviderIcon provider={item} /> Continue with {providerNames[item]}</button>)}
     </div> : <form onSubmit={submit}>
       <label>Name<input id="signin-name" name="name" autoComplete="name" required maxLength={60} /></label>
       <label>Email<input id="signin-email" name="email" type="email" autoComplete="email" required maxLength={254} /></label>

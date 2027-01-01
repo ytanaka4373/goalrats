@@ -8,11 +8,12 @@ import { GoalForm, GroupForm, ManageGroup } from './forms';
 import { categories, completion, hasRolloverCopy, statuses, yearOptions, type Cheer, type Goal, type Group, type Mutation, type State, type Status } from './model';
 import { readView, storeView, viewUrl, yearFor, type GroupTab, type View } from './navigation';
 import { PhotoActor } from './photos';
+import { sessionHeaders } from './session';
 import { Walkthrough } from './walkthrough';
 import './style.css';
 
 async function request(active: string, path: string, method = 'GET', body?: object, signal?: AbortSignal): Promise<State> {
-  const headers = { 'X-Wishbook-Member': active, ...(body ? { 'Content-Type': 'application/json' } : {}) };
+  const headers = { 'X-Wishbook-Member': active, ...sessionHeaders(), ...(body ? { 'Content-Type': 'application/json' } : {}) };
   const response = await fetch(`/api${path}`, { method, headers, body: body ? JSON.stringify(body) : undefined, signal });
   const result = await response.json();
   if (!response.ok) throw new Error(result.error ?? 'Something went wrong. Please try again.');
