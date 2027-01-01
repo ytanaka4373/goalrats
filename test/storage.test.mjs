@@ -95,7 +95,7 @@ test('Private Blob serializes writes and retains auth and images across instance
   const instance = async () => serve(t, createApp(undefined, await blobStorage(initialize, blobs)));
   const [first, second] = await Promise.all([instance(), instance()]);
   const email = 'blob-test@example.test';
-  const verified = await second('/api/auth/email/signin', 'POST', { email, name: 'Blob Friend', photo });
+  const verified = await second('/api/auth/email/signup', 'POST', { email, name: 'Blob Friend', password: 'blob-password-123', photo });
   assert.equal(verified.status, 200);
   const auth = { Cookie: cookie(verified, 'goalrats_session') };
   const names = ['Blob friends', 'Blob runners'];

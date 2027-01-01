@@ -1,4 +1,4 @@
-import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHmac, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 import { decodePhoto, photoError } from './checkins.mjs';
 import { origin, publicMode } from './security.mjs';
 
@@ -19,9 +19,26 @@ function emailAddress(email) {
   if (normalized.length <= 254 && /^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/.test(normalized)) return normalized;
 }
 
+function validPassword(password) {
+  return typeof password === 'string' && password.length >= 8 && password.length <= 128;
+}
+
+function hashPassword(password) {
+  const salt = randomBytes(16).toString('base64url');
+  const hash = scryptSync(password, salt, 64).toString('base64url');
+  return { salt, hash };
+}
+
+function verifyPassword(password, record) {
+  if (!record?.salt || !record?.hash) return false;
+  const actual = scryptSync(password, record.salt, 64);
+  const expected = Buffer.from(record.hash, 'base64url');
+  return actual.length === expected.length && timingSafeEqual(actual, expected);
+}
+
 export function initializeAuth(existing) {
-  if (existing?.secret && existing?.sessions) return existing;
-  return { secret: token(), sessions: {}, ...existing };
+  if (existing?.secret && existing?.sessions && existing?.passwords) return existing;
+  return { secret: token(), sessions: {}, passwords: {}, ...existing };
 }
 
 export function mountAuth(app, { storage, register, lookup, previewAdmin }) {
@@ -79,7 +96,7 @@ export function mountAuth(app, { storage, register, lookup, previewAdmin }) {
   const userOf = (member) => member ? { id: member.id, name: member.name, provider: member.account.provider, preview: member.account.preview } : null;
   const status = (req, res) => ({
     user: userOf(res.locals.accountMember),
-    emailDelivery: 'direct',
+    emailDelivery: 'password',
     previewAllowed: !publicMode(),
     isAdmin: canAdmin(req, res),
   });
@@ -96,14 +113,34 @@ export function mountAuth(app, { storage, register, lookup, previewAdmin }) {
     next();
   });
   app.get('/api/auth/me', (req, res) => res.json(status(req, res)));
-  app.post('/api/auth/email/signin', (req, res) => {
+  app.post('/api/auth/email/signup', (req, res) => {
     const email = emailAddress(req.body?.email);
     const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
-    if (!email || name.length > 60) return res.status(400).json({ error: 'Enter a valid email and an optional name up to 60 characters.' });
+    const password = req.body?.password;
+    if (!email || !name || name.length > 60) return res.status(400).json({ error: 'Enter your name (up to 60 characters) and a valid email.' });
+    if (!validPassword(password)) return res.status(400).json({ error: 'Use a password between 8 and 128 characters.' });
     const image = decodePhoto(req.body?.photo);
     if (req.body?.photo != null && !image) return res.status(400).json({ error: photoError() });
+    const store = authStore();
+    store.passwords ??= {};
     const key = sign(`email-account:direct::${email}`);
-    const member = register({ provider: 'email', key, preview: false }, name || email.split('@')[0] || 'GoalRats member', image);
+    if (store.passwords[key]) return res.status(409).json({ error: 'An account with this email already exists. Sign in instead.' });
+    store.passwords[key] = hashPassword(password);
+    save();
+    const member = register({ provider: 'email', key, preview: false }, name, image);
+    const sessionToken = startSession(req, res, member);
+    res.locals.accountMember = member;
+    res.json({ ...status(req, res), sessionToken });
+  });
+  app.post('/api/auth/email/signin', (req, res) => {
+    const email = emailAddress(req.body?.email);
+    const password = req.body?.password;
+    if (!email || !validPassword(password)) return res.status(400).json({ error: 'Enter your email and password (8 to 128 characters).' });
+    const store = authStore();
+    const key = sign(`email-account:direct::${email}`);
+    const record = store.passwords?.[key];
+    if (!record || !verifyPassword(password, record)) return res.status(401).json({ error: 'Incorrect email or password.' });
+    const member = register({ provider: 'email', key, preview: false }, email.split('@')[0] || 'GoalRats member');
     const sessionToken = startSession(req, res, member);
     res.locals.accountMember = member;
     res.json({ ...status(req, res), sessionToken });

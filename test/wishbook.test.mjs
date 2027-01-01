@@ -56,13 +56,15 @@ test('Email sign-in persists cookie sessions and protects profile photos', async
   const me = (headers) => fetch(`${url}/api/auth/me`, { headers }).then((res) => res.json());
   const post = (path, body, headers) => fetch(`${url}/api/auth/email/${path}`, { method: 'POST',
     headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body) });
-  assert.deepEqual(await me(), { user: null, emailDelivery: 'direct', previewAllowed: true, isAdmin: false });
-  const details = { name: 'Direct User', email: 'direct@example.test' };
-  assert.equal((await post('signin', details, { Origin: 'https://other.example' })).status, 403);
-  assert.equal((await post('signin', { email: 'invalid' })).status, 400);
-  assert.equal((await post('signin', { ...details, photo: 'invalid' })).status, 400);
-  const signed = await post('signin', { ...details, photo });
+  assert.deepEqual(await me(), { user: null, emailDelivery: 'password', previewAllowed: true, isAdmin: false });
+  const details = { name: 'Direct User', email: 'direct@example.test', password: 'secure-password-123' };
+  assert.equal((await post('signup', details, { Origin: 'https://other.example' })).status, 403);
+  assert.equal((await post('signup', { name: 'Bad', email: 'invalid', password: details.password })).status, 400);
+  assert.equal((await post('signup', { name: 'Short', email: details.email, password: 'short' })).status, 400);
+  assert.equal((await post('signup', { ...details, photo: 'invalid' })).status, 400);
+  const signed = await post('signup', { ...details, photo });
   assert.equal(signed.status, 200);
+  assert.equal((await post('signup', details)).status, 409);
   const { user } = await signed.json();
   assert.equal(user.preview, false);
   const session = cookie(signed, 'goalrats_session');
@@ -87,7 +89,8 @@ test('Email sign-in persists cookie sessions and protects profile photos', async
   assert.equal(signout.status, 200);
   assert.equal((await signout.json()).user, null);
   assert.equal((await me(headers)).user, null);
-  const again = await post('signin', { email: ' Direct@Example.Test ' });
+  assert.equal((await post('signin', { email: details.email, password: 'wrong-password-123' })).status, 401);
+  const again = await post('signin', { email: ' Direct@Example.Test ', password: details.password });
   assert.equal(again.status, 200);
   assert.deepEqual((await again.json()).user, user);
 });
@@ -100,7 +103,7 @@ test('HTTPS embeds can sign in and use a session without third-party cookies', a
   const me = (authorization) => fetch(`${url}/api/auth/me`, { headers: { Authorization: authorization } }).then((res) => res.json());
   const post = (path, body, extra = {}) => fetch(`${url}/api/auth/email/${path}`, { method: 'POST', headers: { ...headers, ...extra }, body: JSON.stringify(body) });
   const email = 'embedded@example.test';
-  const signed = await post('signin', { name: 'Embedded User', email, photo });
+  const signed = await post('signup', { name: 'Embedded User', email, password: 'embedded-password-123', photo });
   assert.equal(signed.status, 200);
   const cookies = signed.headers.getSetCookie();
   assert.match(cookies.find((value) => value.startsWith('goalrats_session=')), /HttpOnly; Secure; SameSite=None/);

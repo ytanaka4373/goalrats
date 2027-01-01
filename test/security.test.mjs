@@ -52,8 +52,8 @@ test('Public responses set security headers; only trusted HTTPS enables HSTS', a
 
 test('Public mode turns off preview auth and legacy access', async (t) => {
   const send = await setup(t, { ALLOW_PREVIEW_AUTH: 'true', APP_BASE_URL: 'https://goals.example.test' });
-  const details = { name: 'Demo Friend', email: 'demo@example.test' };
-  const signed = await send('/api/auth/email/signin', 'POST', details);
+  const details = { name: 'Demo Friend', email: 'demo@example.test', password: 'demo-password-123' };
+  const signed = await send('/api/auth/email/signup', 'POST', details);
   assert.equal(signed.status, 200);
   assert.match(signed.headers.get('Content-Security-Policy'), /frame-ancestors 'self' https:\/\/app.devin.ai/);
   process.env.ALLOW_PREVIEW_AUTH = '';
@@ -61,7 +61,7 @@ test('Public mode turns off preview auth and legacy access', async (t) => {
   const me = await (await send('/api/auth/me', 'GET', undefined, headers)).json();
   assert.equal(me.previewAllowed, false);
   assert.equal(me.user, null);
-  assert.equal(me.emailDelivery, 'direct');
+  assert.equal(me.emailDelivery, 'password');
   const state = await (await send('/api/state?as=yuki', 'GET', undefined, headers)).json();
   assert.ok(state.groups.length > 0);
   assert.ok(state.groups.every((group) => group.visibility === 'public'));
@@ -84,7 +84,7 @@ test('Metrics require an allowlisted account, even if a non-admin claims the pre
   const actor = { 'X-Wishbook-Member': 'yuki' };
   assert.equal((await send(path, 'GET', undefined, actor)).status, 403);
   for (const [email, allowed] of [['yuki.tnak@gmail.com', true], ['staff@example.test', true], ['friend@example.test', false]]) {
-    const response = await send('/api/auth/email/signin', 'POST', { email, name: 'Test Friend' });
+    const response = await send('/api/auth/email/signup', 'POST', { email, name: 'Test Friend', password: 'strong-password-123' });
     assert.equal(response.status, 200);
     assert.equal((await response.json()).isAdmin, allowed);
     const headers = { ...actor, Cookie: cookie(response) };
@@ -158,7 +158,7 @@ test('Per-IP quotas cover auth POSTs, uploads and other writes', async (t) => {
     assert.equal(response.status, 429);
     assert.ok(Number(response.headers.get('Retry-After')) > 0);
   };
-  await expectQuota(45, '/api/auth/email/signin', 'POST', { email: 'tester@example.test' }, 200);
+  await expectQuota(45, '/api/auth/email/signin', 'POST', { email: 'tester@example.test', password: 'wrong-password-123' }, 401);
   await expectQuota(20, '/api/profile', 'PATCH', { photo }, 401);
   await expectQuota(23, '/api/goals', 'POST', {}, 401);
   assert.equal((await send('/api/auth/me')).status, 200);
@@ -168,7 +168,7 @@ test('Production isolates private content and applies goal, check-in and group o
   const send = await setup(t, { APP_BASE_URL: 'https://goals.example.test', SESSION_SECRET: 's'.repeat(48) });
   async function signIn(name) {
     const email = name.toLowerCase() + '@example.test';
-    const signed = await send('/api/auth/email/signin', 'POST', { email, name });
+    const signed = await send('/api/auth/email/signup', 'POST', { email, name, password: 'strong-password-123' });
     assert.equal(signed.status, 200);
     assert.match(signed.headers.get('Set-Cookie'), /HttpOnly; Secure; SameSite=Lax/);
     const body = await signed.json();

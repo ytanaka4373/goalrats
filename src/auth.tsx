@@ -6,7 +6,7 @@ import { sessionHeaders, setSessionToken } from './session';
 
 export type Auth = {
   user: { id: string; name: string; preview: boolean } | null;
-  emailDelivery: 'direct' | 'resend' | 'preview' | 'unavailable';
+  emailDelivery: 'password' | 'direct' | 'resend' | 'preview' | 'unavailable';
   previewAllowed: boolean;
   isAdmin: boolean;
 };
@@ -39,25 +39,36 @@ export function SignInDialog({ onClose, onSignIn }: Pick<Auth, 'emailDelivery'> 
 }
 
 function EmailSignIn({ onBusy, onSignIn }: { onBusy: (value: boolean) => void; onSignIn: (next: Auth) => void }) {
+  const [mode, setMode] = useState<'signin' | 'signup'>('signin');
   const [email, setEmail] = useState('');
   const [name, setName] = useState('');
+  const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   function loading(value: boolean) { setBusy(value); onBusy(value); }
+  function switchMode(next: 'signin' | 'signup') { setMode(next); setError(''); }
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     loading(true);
     setError('');
-    try { onSignIn(await authRequest('email/signin', 'POST', { email, name })); }
-    catch (problem) { setError((problem as Error).message); }
+    try {
+      const path = mode === 'signup' ? 'email/signup' : 'email/signin';
+      const payload = mode === 'signup' ? { name, email, password } : { email, password };
+      onSignIn(await authRequest(path, 'POST', payload));
+    } catch (problem) { setError((problem as Error).message); }
     finally { loading(false); }
   }
   return <form onSubmit={submit}>
+    <div className="segmented" role="group" aria-label="Account access" style={{ marginBottom: '0.75rem' }}>
+      <button type="button" className={mode === 'signin' ? 'active' : ''} aria-pressed={mode === 'signin'} disabled={busy} onClick={() => switchMode('signin')}>Sign in</button>
+      <button type="button" className={mode === 'signup' ? 'active' : ''} aria-pressed={mode === 'signup'} disabled={busy} onClick={() => switchMode('signup')}>Create account</button>
+    </div>
+    {mode === 'signup' && <label>Name<input autoComplete="name" required maxLength={60} value={name} onChange={(event) => setName(event.target.value)} /></label>}
     <label>Email<input type="email" autoComplete="email" required maxLength={254} value={email} onChange={(event) => setEmail(event.target.value)} /></label>
-    <label>Name <span className="optional">(optional)</span><input autoComplete="name" maxLength={60} value={name} onChange={(event) => setName(event.target.value)} /></label>
+    <label>Password <span className="optional">(8–128 chars)</span><input type="password" autoComplete={mode === 'signup' ? 'new-password' : 'current-password'} required minLength={8} maxLength={128} value={password} onChange={(event) => setPassword(event.target.value)} /></label>
     {error && <p className="error" role="alert">{error}</p>}
     <div className="dialog-actions email-actions">
-      <button className="button primary" disabled={busy}>{busy ? 'Signing in…' : 'Sign in'}</button>
+      <button className="button primary" disabled={busy}>{busy ? 'Please wait…' : mode === 'signup' ? 'Create account' : 'Sign in'}</button>
     </div>
   </form>;
 }
