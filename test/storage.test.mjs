@@ -72,11 +72,13 @@ test('Private Blob serializes writes and retains auth and images across instance
   let nextTag = 0;
   let failCommit = false;
   const blobs = {
-    async get(path, { access, useCache }) {
+    async get(path, { access, useCache, headers }) {
       assert.equal(access, 'private');
       assert.equal(useCache, false);
       const blob = objects.get(path);
-      return blob && { blob, stream: new Response(blob.data).body };
+      if (!blob) return;
+      const compressed = path.endsWith('.json') && headers?.['Accept-Encoding'] !== 'identity';
+      return { blob: compressed ? { ...blob, etag: `W/${blob.etag}` } : blob, stream: new Response(blob.data).body };
     },
     async put(path, data, { access, allowOverwrite, contentType, ifMatch }) {
       assert.equal(access, 'private');

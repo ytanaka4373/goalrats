@@ -6,11 +6,12 @@ const documentPath = 'goalrats/notebook.json';
 const imagePath = (name) => `goalrats/uploads/${name}`;
 const privateBlob = { access: 'private' };
 const readOptions = { ...privateBlob, useCache: false };
+const documentReadOptions = { ...readOptions, headers: { 'Accept-Encoding': 'identity' } };
 const leaseDuration = 30_000;
 
 export async function blobStorage(initialize, blobs = { del, get, put }) {
   async function read() {
-    const result = await blobs.get(documentPath, readOptions);
+    const result = await blobs.get(documentPath, documentReadOptions);
     if (!result) return;
     return { document: await new Response(result.stream).json(), etag: result.blob.etag };
   }
