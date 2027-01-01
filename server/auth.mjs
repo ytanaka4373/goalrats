@@ -1,4 +1,4 @@
-import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { decodePhoto } from './checkins.mjs';
 
@@ -20,6 +20,8 @@ const previewCookie = 'goalrats_preview';
 const stateCookie = 'goalrats_oauth';
 const sessionAge = 30 * 24 * 60 * 60 * 1000;
 const stateAge = 10 * 60 * 1000;
+const resendDelay = 60_000;
+const deliveryWindow = 60 * 60 * 1000;
 const token = () => randomBytes(32).toString('base64url');
 const jsonHeaders = { Accept: 'application/json' };
 
@@ -43,11 +45,23 @@ function credentials(provider) {
   return id && secret ? { id, secret } : null;
 }
 
+function emailAddress(email) {
+  if (typeof email !== 'string') return;
+  const normalized = email.trim().toLowerCase();
+  if (normalized.length <= 254 && /^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/.test(normalized)) return normalized;
+}
+
 function profile(name, email) {
-  if (typeof name !== 'string' || typeof email !== 'string') return null;
+  const address = emailAddress(email);
+  if (typeof name !== 'string' || !address) return null;
   name = name.trim();
-  email = email.trim().toLowerCase();
-  return name && name.length <= 60 && email.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ? { name, email } : null;
+  return name && name.length <= 60 ? { name, email: address } : null;
+}
+
+function emailConfig() {
+  const apiKey = process.env.RESEND_API_KEY?.trim();
+  const from = process.env.EMAIL_FROM?.trim();
+  return { apiKey, from, delivery: apiKey && from ? 'resend' : apiKey || from ? 'unavailable' : 'preview' };
 }
 
 function profilePhoto(picture) {
@@ -61,8 +75,17 @@ function profilePhoto(picture) {
 export function mountAuth(app, { file, register, lookup }) {
   const authFile = `${file}.auth`;
   const store = existsSync(authFile) ? JSON.parse(readFileSync(authFile, 'utf8')) : { secret: token(), sessions: {} };
+  store.emailCodes ??= {};
+  store.emailDeliveries ??= [];
   function save() {
-    for (const [id, session] of Object.entries(store.sessions)) if (session.expires <= Date.now()) delete store.sessions[id];
+    const now = Date.now();
+    for (const [id, session] of Object.entries(store.sessions)) if (session.expires <= now) delete store.sessions[id];
+    for (const [key, entry] of Object.entries(store.emailCodes)) {
+      entry.sends = entry.sends.filter((time) => time > now - deliveryWindow);
+      if (entry.challenge?.expires <= now) delete entry.challenge;
+      if (!entry.sends.length) delete store.emailCodes[key];
+    }
+    store.emailDeliveries = store.emailDeliveries.filter((time) => time > now - deliveryWindow);
     writeFileSync(`${authFile}.tmp`, JSON.stringify(store), { mode: 0o600 });
     renameSync(`${authFile}.tmp`, authFile);
   }
@@ -100,6 +123,7 @@ export function mountAuth(app, { file, register, lookup }) {
   const status = (res) => ({
     user: userOf(res.locals.accountMember),
     providers: { google: Boolean(credentials('google')), linkedin: Boolean(credentials('linkedin')) },
+    emailDelivery: emailConfig().delivery,
   });
 
   app.use((req, res, next) => {
@@ -120,6 +144,81 @@ export function mountAuth(app, { file, register, lookup }) {
     next();
   });
   app.get('/api/auth/me', (_req, res) => res.json(status(res)));
+  app.post('/api/auth/email/request-code', async (req, res) => {
+    const email = emailAddress(req.body?.email);
+    const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
+    if (!email || name.length > 60) return res.status(400).json({ error: 'Enter a valid email and an optional name up to 60 characters.' });
+    const { apiKey, from, delivery } = emailConfig();
+    if (delivery === 'unavailable') return res.status(503).json({ error: 'Email delivery is unavailable. Try another sign-in method.' });
+    const existingBrowser = delivery === 'preview' && readCookie(req, previewCookie);
+    const browser = delivery === 'preview' ? existingBrowser || token() : '';
+    const key = sign(`email-account:${delivery}:${browser}:${email}`);
+    const now = Date.now();
+    const entry = store.emailCodes[key] ?? { sends: [] };
+    const limited = (message, time) => res.set('Retry-After', String(Math.max(1, Math.ceil((time - now) / 1000)))).status(429).json({ error: message });
+    const sends = entry.sends.filter((time) => time > now - deliveryWindow);
+    if (sends.at(-1) > now - resendDelay) return limited('Wait one minute before requesting another code.', sends.at(-1) + resendDelay);
+    if (sends.length >= 5) return limited('Too many codes requested. Try again later.', sends[0] + deliveryWindow);
+    const deliveries = store.emailDeliveries.filter((time) => time > now - deliveryWindow);
+    if (deliveries.length >= 120) return limited('Too many codes requested. Try again later.', deliveries[0] + deliveryWindow);
+    const code = String(randomInt(1_000_000)).padStart(6, '0');
+    const nonce = token();
+    const challenge = { nonce, digest: sign(`email-code:${key}:${nonce}:${code}`), expires: now + stateAge, attempts: 5, name };
+    store.emailCodes[key] = { sends: [...sends, now], challenge };
+    store.emailDeliveries = [...deliveries, now];
+    save();
+    if (delivery === 'resend') {
+      try {
+        const reply = await fetch('https://api.resend.com/emails', {
+          method: 'POST', headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ from, to: [email], subject: 'Your GoalRats sign-in code', text: `Your GoalRats sign-in code is ${code}. It expires in 10 minutes. If you didn’t request a code, ignore this email.` }),
+          redirect: 'error', signal: AbortSignal.timeout(10_000),
+        });
+        if (!reply.ok) throw new Error('Email delivery failed.');
+      } catch {
+        const current = store.emailCodes[key];
+        if (current?.challenge === challenge) { delete current.challenge; save(); }
+        console.warn('[auth] Email code delivery failed.');
+        return res.status(503).json({ error: 'Could not send a code. Try again in a minute.' });
+      }
+    } else {
+      setCookie(req, res, previewCookie, browser, sessionAge);
+    }
+    res.json({ sent: true, delivery, expiresInSeconds: stateAge / 1000, resendInSeconds: resendDelay / 1000,
+      ...(delivery === 'preview' ? { previewCode: code } : {}) });
+  });
+  app.post('/api/auth/email/verify-code', (req, res) => {
+    const { code, photo } = req.body ?? {};
+    const email = emailAddress(req.body?.email);
+    if (!email) return res.status(400).json({ error: 'Enter a valid email address.' });
+    const { delivery } = emailConfig();
+    if (delivery === 'unavailable') return res.status(503).json({ error: 'Email delivery is unavailable. Try another sign-in method.' });
+    const browser = delivery === 'preview' ? readCookie(req, previewCookie) : '';
+    const key = sign(`email-account:${delivery}:${browser}:${email}`);
+    const entry = store.emailCodes[key];
+    const challenge = entry?.challenge;
+    if (!challenge || challenge.expires <= Date.now()) {
+      if (challenge) { delete entry.challenge; save(); }
+      return res.status(400).json({ error: 'Code expired or unavailable. Request a new code.' });
+    }
+    const guess = typeof code === 'string' && /^\d{6}$/.test(code) ? sign(`email-code:${key}:${challenge.nonce}:${code}`) : '';
+    if (!guess || !timingSafeEqual(Buffer.from(guess), Buffer.from(challenge.digest))) {
+      challenge.attempts--;
+      if (!challenge.attempts) delete entry.challenge;
+      save();
+      return res.status(400).json({ error: challenge.attempts ? 'Incorrect code. Try again.' : 'Too many incorrect codes. Request a new code.' });
+    }
+    const image = decodePhoto(photo);
+    if (photo != null && !image) return res.status(400).json({ error: 'Choose a JPG, PNG, GIF, or WebP photo up to 5 MB.' });
+    const name = challenge.name || (typeof req.body?.name === 'string' ? req.body.name.trim() : '');
+    if (name.length > 60) return res.status(400).json({ error: 'Enter a name up to 60 characters.' });
+    delete entry.challenge;
+    save();
+    const member = register({ provider: 'email', key, preview: delivery === 'preview' }, name || 'GoalRats member', undefined, image);
+    const sessionToken = startSession(req, res, member);
+    res.locals.accountMember = member;
+    res.json({ ...status(res), sessionToken });
+  });
   app.post('/api/auth/demo-signin', (req, res) => {
     const { provider, name, email, photo } = req.body ?? {};
     if (!Object.hasOwn(providers, provider)) return res.status(400).json({ error: 'Choose Google or LinkedIn.' });

@@ -77,7 +77,7 @@ export function createApp(file = process.env.WISHBOOK_DATA_FILE || fileURLToPath
   };
   app.use('/api', (_req, res, next) => { res.setHeader('Cache-Control', 'no-store'); next(); });
   app.use((req, res, next) => (
-    ((req.method === 'POST' && ['/api/checkins', '/api/groups', '/api/auth/demo-signin'].includes(req.path)) ||
+    ((req.method === 'POST' && ['/api/checkins', '/api/groups', '/api/auth/demo-signin', '/api/auth/email/verify-code'].includes(req.path)) ||
       (req.method === 'PATCH' && /^\/api\/(profile|groups\/[^/]+)$/.test(req.path)))
       ? express.json({ limit: '7mb' })(req, res, next) : next()
   ));

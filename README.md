@@ -24,6 +24,8 @@ Open http://localhost:3000. The Express server serves both the frontend and API 
 
 ## Sign in
 
+**Continue with Email** creates an account or signs in with a six-digit code. For real delivery, configure both `RESEND_API_KEY` and `EMAIL_FROM` (a sender on a domain verified in Resend). If neither is set, the dialog shows a **Preview inbox** code: these test accounts are tied to the browser and cannot sign in to a real email account. Setting only one variable disables email sign-in instead of falling back to preview. Codes expire after 10 minutes, allow five verification attempts, and can be used once. Resending replaces the prior code, with a one-minute cooldown and a five-requests-per-hour limit per real email address or preview browser/address.
+
 For live OAuth, register the following callback URLs using the public GoalRats origin:
 
 | Provider | Environment variables | Callback path |
@@ -40,3 +42,5 @@ To add a profile photo, select the account pill or camera button. Add or remove 
 Use **Share Card** in My Goals or a group to download a goal sheet. Open **Annual Recap** from a group or the walkthrough recap to export any of the five retrospective sections. Both support 1080 × 1920 Instagram Stories and 1080 × 1080 Posts. **Open in Canva** opens the corresponding Canva format in a new tab; upload the downloaded PNG there to customize it. Opening Canva does not send your goals or memories to Canva.
 
 Run `npm test` for the Quick List parser and server tests. The build also runs `npm run typecheck`.
+
+After building, run `node scripts/browser-e2e.mjs` with Chrome installed to verify the email sign-in and core GoalRats flows. Add `--mobile` for a mobile viewport. The suite starts an isolated server with fresh data on port 3010 (override with `E2E_PORT`) and saves screenshots and recap downloads under `data/browser-e2e/`.

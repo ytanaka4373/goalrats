@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { Activity, BookOpen, CalendarDays, Camera, Check, ChevronDown, Circle, Clock3, Compass, Ellipsis, Flag, LayoutGrid, Newspaper, NotebookPen, Plus, Settings2, Share2, Sparkles, Target, Trophy, Users, X } from 'lucide-react';
 import { ActivitySummary, CheckinFeed, CheckinForm, Leaderboard } from './activity';
 import { activeStreak } from './activity-stats.mjs';
-import { authRequest, ProfileDialog, ProviderIcon, SignInDialog, type Auth } from './auth';
+import { authRequest, ProfileDialog, ProviderIcon, providerNames, SignInDialog, type Auth } from './auth';
 import { Avatar, AvatarStack, Dialog, GroupIcon, GroupPicture, Reactions, RolloverDialog, StatusSelect, VisibilityBadge } from './components';
 import { GoalForm, GroupForm, ManageGroup } from './forms';
 import { categories, completion, hasRolloverCopy, statuses, yearOptions, type Cheer, type Goal, type Group, type Mutation, type State, type Status } from './model';
@@ -253,7 +253,7 @@ function App() {
         <header className="topbar">
           {isFeed && <strong className="feed-crumb">Social Feed</strong>}
           <div className="account-controls">{auth.user
-            ? <><button className="account-pill" aria-label="Edit profile photo" title={auth.user.name} onClick={() => setModal({ kind: 'profile' })}><Avatar member={current} /><span className="provider-badge" title={auth.user.provider === 'google' ? 'Google' : 'LinkedIn'}><ProviderIcon provider={auth.user.provider} /></span><strong>{auth.user.name}</strong>{auth.user.preview && <small>Preview</small>}</button><button className="button outline" disabled={signingOut} onClick={() => void signOut()}>Sign out</button></>
+            ? <><button className="account-pill" aria-label="Edit profile photo" title={auth.user.name} onClick={() => setModal({ kind: 'profile' })}><Avatar member={current} /><span className="provider-badge" title={providerNames[auth.user.provider]}><ProviderIcon provider={auth.user.provider} /></span><strong>{auth.user.name}</strong>{auth.user.preview && <small>Preview</small>}</button><button className="button outline" disabled={signingOut} onClick={() => void signOut()}>Sign out</button></>
             : <><label className="switcher"><span>Acting as</span><Avatar member={current} /><strong>{current.name}</strong><ChevronDown size={14} /><select id="acting-as" name="as" aria-label="Acting as" value={active} onChange={(e) => navigate(isFeed ? 'feed' : 'home', e.target.value)}>{state.members.filter((member) => !member.signedInOnly).map((member) => <option key={member.id} value={member.id}>{member.name}</option>)}</select></label><button className="icon-button" aria-label="Edit profile photo" onClick={() => setModal({ kind: 'profile' })}><Camera size={17} /></button><button className="button outline" onClick={() => { setAuthError(''); setSignInOpen(true); }}>Sign in</button></>}
           </div>
         </header>
@@ -335,7 +335,7 @@ function App() {
         </div>
       </main>
     </div>
-    {signInOpen && <SignInDialog providers={auth.providers} onClose={() => setSignInOpen(false)} onSignIn={switchSession} />}
+    {signInOpen && <SignInDialog providers={auth.providers} emailDelivery={auth.emailDelivery} onClose={() => setSignInOpen(false)} onSignIn={switchSession} />}
     {modal?.kind === 'profile' && <ProfileDialog member={current} mutate={mutate} onClose={() => setModal(undefined)} />}
     {(modal?.kind === 'add' || modal?.kind === 'edit') && <GoalForm active={active} state={state} group={group} year={year || 2026} goal={modal.kind === 'edit' ? modal.goal : undefined} mutate={mutate} onSaved={goalSaved} onClose={() => setModal(undefined)} />}
     {(modal?.kind === 'group' || modal?.kind === 'member') && <GroupForm state={state} active={active} group={modal.kind === 'member' ? group : undefined} mutate={mutate} onCreated={navigate} onClose={() => setModal(undefined)} />}

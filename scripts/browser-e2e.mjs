@@ -1,0 +1,237 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { resolve } from 'node:path';
+import { setTimeout as pause } from 'node:timers/promises';
+import { createApp } from '../server/index.mjs';
+
+const port = Number(process.env.E2E_PORT || 3010);
+const base = `http://127.0.0.1:${port}/`;
+const outputs = resolve(process.env.E2E_OUTPUT || 'data/browser-e2e');
+const mobile = process.argv.includes('--mobile');
+await mkdir(outputs, { recursive: true });
+const destination = await mkdtemp(resolve(outputs, mobile ? 'mobile-' : 'desktop-'));
+const work = await mkdtemp(resolve(tmpdir(), 'goalrats-browser-'));
+const photo = resolve(work, 'proof.png');
+await writeFile(photo, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg==', 'base64'));
+for (const key of ['RESEND_API_KEY', 'EMAIL_FROM', 'APP_BASE_URL']) delete process.env[key];
+const now = Date.now;
+let offset = 0;
+Date.now = () => now() + offset;
+const server = createApp(resolve(work, 'state.json')).listen(port, '127.0.0.1');
+await once(server, 'listening');
+const existingCdp = process.env.E2E_CDP;
+const chrome = !existingCdp && spawn(process.env.CHROME_BIN || 'google-chrome', ['--headless', '--disable-dev-shm-usage', '--no-first-run', '--no-default-browser-check',
+  '--no-proxy-server', '--remote-debugging-port=0', `--user-data-dir=${work}/chrome`, 'about:blank'], { stdio: 'ignore' });
+let ws;
+let closeTab;
+let browserError;
+if (chrome) chrome.on('error', (error) => { browserError = error; });
+
+async function until(check, description) {
+  for (let i = 0; i < 100; i++) {
+    if (browserError) throw browserError;
+    const result = await check();
+    if (result) return result;
+    await pause(70);
+  }
+  throw Error(`Not observed: ${description}`);
+}
+
+try {
+  const debug = !existingCdp && await until(() => readFile(resolve(work, 'chrome/DevToolsActivePort'), 'utf8').catch(() => null), 'Chrome debugging port');
+  const cdp = existingCdp || `http://127.0.0.1:${debug.split('\n')[0]}`;
+  const tab = await fetch(cdp + '/json/new?about:blank', { method: 'PUT' }).then((response) => response.json());
+  closeTab = () => fetch(cdp + '/json/close/' + tab.id);
+  ws = new WebSocket(tab.webSocketDebuggerUrl);
+  const pending = new Map();
+  const errors = [];
+  let id = 0;
+  ws.addEventListener('message', ({ data }) => {
+    const reply = JSON.parse(data);
+    if (reply.method === 'Runtime.exceptionThrown') errors.push(reply.params.exceptionDetails.text);
+    if (!pending.has(reply.id)) return;
+    const { resolve: done, reject } = pending.get(reply.id);
+    pending.delete(reply.id);
+    if (reply.error) reject(Error(reply.error.message)); else done(reply.result);
+  });
+  await new Promise((done, reject) => {
+    ws.addEventListener('open', done, { once: true });
+    ws.addEventListener('error', reject, { once: true });
+  });
+  function send(method, params = {}) {
+    return new Promise((done, reject) => {
+      pending.set(++id, { resolve: done, reject });
+      ws.send(JSON.stringify({ id, method, params }));
+    });
+  }
+  async function evaluate(expression) {
+    const reply = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
+    if (reply.exceptionDetails) throw Error(reply.exceptionDetails.exception?.description || reply.exceptionDetails.text);
+    return reply.result.value;
+  }
+  const q = (selector) => `document.querySelector(${JSON.stringify(selector)})`;
+  const named = (text, selector = 'button') => `[...document.querySelectorAll(${JSON.stringify(selector)})].find(el => el.textContent.trim() === ${JSON.stringify(text)})`;
+  const observe = async (expression) => {
+    try { return await until(() => evaluate(`Boolean(${expression})`).catch(() => false), expression); }
+    catch (error) {
+      const context = await evaluate('({ url: location.href, page: document.body?.innerText.slice(0, 160), ready: document.readyState })').catch(() => null);
+      throw new Error(`${error.message}\nBrowser state: ${JSON.stringify(context)}; exceptions: ${errors.join(', ')}`, { cause: error });
+    }
+  };
+  const click = async (target) => {
+    await observe(`(${target}) && !(${target}).disabled`);
+    await evaluate(`(${target}).click()`);
+  };
+  const fill = async (selector, value) => {
+    await observe(q(selector));
+    await evaluate(`(() => { const field = ${q(selector)}; field.focus(); field.select(); })()`);
+    await send('Input.insertText', { text: value });
+  };
+  const select = async (element, value) => {
+    await observe(element);
+    await evaluate(`(() => { const field = ${element}; field.value = ${JSON.stringify(value)}; field.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+  };
+  let captures = 0;
+  const capture = async (name) => {
+    await evaluate('document.fonts.ready.then(() => true)');
+    assert.equal(await evaluate('document.documentElement.scrollWidth > document.documentElement.clientWidth'), false);
+    const { data } = await send('Page.captureScreenshot', { format: 'png' });
+    await writeFile(resolve(destination, `screen-${String(++captures).padStart(2, '0')}-${name}.png`), Buffer.from(data, 'base64'));
+  };
+  const account = async () => evaluate("fetch('/api/auth/me').then(r => r.json()).then(result => result.user?.id)");
+  const codeField = 'dialog input[autocomplete="one-time-code"]';
+  await send('Page.enable');
+  await send('Runtime.enable');
+  await send('Emulation.setDeviceMetricsOverride', { width: mobile ? 390 : 1366, height: mobile ? 760 : 900, deviceScaleFactor: 1, mobile });
+  const navigation = await send('Page.navigate', { url: base });
+  assert.ok(!navigation.isDownload);
+  assert.equal(navigation.errorText, undefined);
+  await send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: destination });
+  const openEmail = async () => {
+    await click(named('Sign in'));
+    await click(named('Continue with Email'));
+  };
+  const request = async (email) => {
+    await fill('dialog input[type="email"]', email);
+    await click(named('Send 6-digit code', 'dialog button'));
+    const inbox = q('dialog .preview-inbox strong');
+    await observe(inbox);
+    const code = await evaluate(`${inbox}.textContent`);
+    assert.match(code, /^\d{6}$/);
+    return code;
+  };
+  const verify = async (code) => {
+    await fill(codeField, code);
+    await click(named('Verify & Sign in', 'dialog button'));
+  };
+  const alert = (text) => observe(`${q('dialog [role="alert"]')}?.textContent.includes(${JSON.stringify(text)})`);
+  const email = 'browser@example.test';
+  await openEmail();
+  await fill('dialog input[autocomplete="name"]', 'Browser Friend');
+  const first = await request(email);
+  await capture('preview-inbox');
+  await verify(first === '000000' ? '999999' : '000000');
+  await alert('Incorrect code');
+  await capture('wrong-code');
+  offset += 600_000;
+  await verify(first);
+  await alert('Code expired');
+  await capture('expired-code');
+  await click(named('Change email', 'dialog button'));
+  await verify(await request(email));
+  await observe(`${q('.account-pill')}?.title === 'Browser Friend'`);
+  const user = await account();
+  assert.ok(user);
+  await send('Page.reload', { ignoreCache: true });
+  await observe(`${q('.account-pill')}?.title === 'Browser Friend'`);
+  assert.equal(await account(), user);
+  await click(named('Sign out'));
+  await observe(named('Sign in'));
+  assert.equal(await account(), undefined);
+  offset += 60_000;
+  await openEmail();
+  await verify(await request(email));
+  await observe(`${q('.account-pill')}?.title === 'Browser Friend'`);
+  assert.equal(await account(), user);
+  console.log('Email sign-up, wrong code, expired code, full reload, sign-out, sign-back-in: OK');
+
+  await click(named('New Group'));
+  await fill('#group-name', 'Chrome Goal Crew');
+  await click(named('Create group', 'dialog button'));
+  await observe(named('Chrome Goal Crew', 'h1'));
+  await click(named('Add Goal'));
+  await click(named('Use OKR template', 'dialog button'));
+  const objective = 'Build a steady running habit';
+  const result = 'Complete 12 timed runs by October'.padEnd(144 - objective.length - 3, 'x');
+  await fill('#goal-objective', objective);
+  await fill('#goal-key-result', result + 'x');
+  await observe(`${q('.title-counter')}?.textContent === '145 / 144' && ${named('Add goal', 'dialog button')}?.disabled`);
+  await fill('#goal-key-result', result);
+  await observe(`${q('.title-counter')}?.textContent === '144 / 144' && ${q('#goal-title-status .measurable')}`);
+  await capture('okr-limit');
+  await click(named('Add goal', 'dialog button'));
+  await observe(q('.goal-card .card-menu summary'));
+  await click(q('.goal-card .card-menu summary'));
+  await click(named('Edit goal'));
+  const revised = 'Build a steady running habit — Run 15 times by November';
+  await fill('#goal-title', revised);
+  await click(named('Save changes', 'dialog button'));
+  await observe(`${q('.goal-card')}?.textContent.includes(${JSON.stringify(revised)})`);
+  await click(named('Social Feed'));
+  const join = q('.discover-grid button[aria-label^="Join "]');
+  await observe(join);
+  const group = await evaluate(`${join}.getAttribute('aria-label').slice(5)`);
+  await click(join);
+  await observe(named(group, '.nav-rail button'));
+  await click(named('Chrome Goal Crew', '.nav-rail button'));
+  await click(named('Log Check-in', '.hero-actions button'));
+  const { root } = await send('DOM.getDocument');
+  const { nodeId } = await send('DOM.querySelector', { nodeId: root.nodeId, selector: '#checkin-photo' });
+  assert.ok(nodeId);
+  await send('DOM.setFileInputFiles', { nodeId, files: [photo] });
+  await fill('#checkin-title', 'First photo check-in');
+  await click(named('Post check-in', 'dialog button'));
+  await observe('!document.querySelector("dialog[open]")');
+  await click(named('Check-ins', '.group-tabs a'));
+  await observe(`document.body.textContent.includes('First photo check-in') && [...document.querySelectorAll('img')].some(img => img.getAttribute('src')?.includes('/uploads/') && img.naturalWidth > 0)`);
+  await capture('photo-checkin');
+  console.log('Group creation/joining, 144/145-character OKR create/edit, uploaded check-in photo: OK');
+
+  await click(named('Annual Recap'));
+  const canvas = q('dialog canvas');
+  await observe(`${canvas}?.ariaLabel.includes('Longest streak')`);
+  assert.equal(await evaluate('document.querySelectorAll(".share-indicators button").length'), 5);
+  const download = async (height, suffix) => {
+    await click(named('Download PNG', 'dialog button'));
+    const file = await until(async () => (await readdir(destination)).find((item) => item.startsWith('goalrats-') && item.endsWith(suffix)), suffix);
+    const data = await readFile(resolve(destination, file));
+    assert.equal(data.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
+    assert.equal(data.readUInt32BE(16), 1080);
+    assert.equal(data.readUInt32BE(20), height);
+  };
+  assert.equal(await evaluate(`${q('.share-actions a')}.hostname`), 'www.canva.com');
+  await capture('annual-story');
+  await download(1920, '-story.png');
+  await select(q('.share-controls select'), 'post');
+  await observe(`${canvas}.height === 1080`);
+  await capture('annual-post');
+  await download(1080, '-post.png');
+  assert.deepEqual(errors, []);
+  console.log('Annual Recap: five sections, Canva link, downloaded PNGs 1080×1920 and 1080×1080; no browser exceptions');
+  console.log(`Chrome ${mobile ? 'mobile' : 'desktop'} evidence: ${destination}`);
+} finally {
+  Date.now = now;
+  ws?.close();
+  await closeTab?.().catch(() => {});
+  if (chrome && chrome.pid && chrome.exitCode === null && chrome.signalCode === null) {
+    const exited = once(chrome, 'exit');
+    chrome.kill();
+    await exited;
+  }
+  server.closeAllConnections();
+  await new Promise((done) => server.close(done));
+  await rm(work, { recursive: true, force: true, maxRetries: 3 });
+}

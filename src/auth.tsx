@@ -1,32 +1,41 @@
-import { useState, type FormEvent } from 'react';
-import { ArrowLeft } from 'lucide-react';
+import { useEffect, useState, type FormEvent } from 'react';
+import { ArrowLeft, Mail } from 'lucide-react';
 import { Dialog } from './components';
 import { type Member, type Mutation } from './model';
 import { PhotoField, photoPayload } from './photos';
 import { sessionHeaders, setSessionToken } from './session';
 
-type Provider = 'google' | 'linkedin';
+type OAuthProvider = 'google' | 'linkedin';
+type Provider = OAuthProvider | 'email';
 export type Auth = {
   user: { id: string; name: string; provider: Provider; preview: boolean } | null;
-  providers: Record<Provider, boolean>;
+  providers: Record<OAuthProvider, boolean>;
+  emailDelivery: 'resend' | 'preview' | 'unavailable';
 };
-const providerNames = { google: 'Google', linkedin: 'LinkedIn' };
+export const providerNames = { email: 'Email', google: 'Google', linkedin: 'LinkedIn' };
 const embedded = window.self !== window.top;
 
-export async function authRequest(path: string, method = 'GET', body?: object): Promise<Auth> {
+async function authFetch(path: string, method: string, body?: object) {
   const response = await fetch(`/api/auth/${path}`, {
     method, headers: { ...sessionHeaders(), ...(body ? { 'Content-Type': 'application/json' } : {}) },
     body: body ? JSON.stringify(body) : undefined,
   });
   const result = await response.json().catch(() => null);
-  if (!response.ok || !result?.providers) throw new Error(result?.error || 'Sign-in is temporarily unavailable.');
+  if (!response.ok || !result) throw new Error(result?.error || 'Sign-in is temporarily unavailable.');
+  return result;
+}
+
+export async function authRequest(path: string, method = 'GET', body?: object): Promise<Auth> {
+  const result = await authFetch(path, method, body);
+  if (!result.providers) throw new Error('Sign-in is temporarily unavailable.');
   const { sessionToken, ...auth } = result;
-  if (path === 'demo-signin' && embedded && typeof sessionToken === 'string') setSessionToken(sessionToken);
+  if (embedded && typeof sessionToken === 'string') setSessionToken(sessionToken);
   else if (!auth.user) setSessionToken();
   return auth;
 }
 
 export function ProviderIcon({ provider }: { provider: Provider }) {
+  if (provider === 'email') return <Mail size={18} aria-hidden="true" />;
   return provider === 'google' ? <svg aria-hidden="true" width="18" height="18" viewBox="0 0 48 48">
     <path fill="#4285F4" d="M43.6 24.5c0-1.4-.1-2.9-.4-4.3H24v8.1h11a9.4 9.4 0 0 1-4.1 6.2v5.2h6.7c3.9-3.6 6-8.8 6-15.2Z"/>
     <path fill="#34A853" d="M24 44c5.5 0 10.1-1.8 13.6-4.9l-6.7-5.2a12.4 12.4 0 0 1-18.5-6.4H5.5v5.4A20 20 0 0 0 24 44Z"/>
@@ -38,7 +47,7 @@ export function ProviderIcon({ provider }: { provider: Provider }) {
   </svg>;
 }
 
-export function SignInDialog({ providers, onClose, onSignIn }: { providers: Auth['providers']; onClose: () => void; onSignIn: (next: Auth) => void }) {
+export function SignInDialog({ providers, emailDelivery, onClose, onSignIn }: { providers: Auth['providers']; emailDelivery: Auth['emailDelivery']; onClose: () => void; onSignIn: (next: Auth) => void }) {
   const [provider, setProvider] = useState<Provider>();
   const [photo, setPhoto] = useState<File | null>();
   const [busy, setBusy] = useState(false);
@@ -52,12 +61,13 @@ export function SignInDialog({ providers, onClose, onSignIn }: { providers: Auth
     catch (err) { setError((err as Error).message); }
     finally { setBusy(false); }
   }
-  return <Dialog title={provider ? `${providerNames[provider]} preview sign-in` : 'Sign in'} onClose={() => { if (!busy) onClose(); }}>
+  return <Dialog title={provider === 'email' ? 'Sign in with email' : provider ? `${providerNames[provider]} preview sign-in` : 'Sign in or create account'} onClose={() => { if (!busy) onClose(); }}>
     {!provider ? <div className="auth-options">
+      {emailDelivery !== 'unavailable' && <button className="button primary" onClick={() => setProvider('email')}><ProviderIcon provider="email" /> Continue with Email</button>}
       {(['google', 'linkedin'] as const).map((item) => providers[item]
         ? <a key={item} className="button outline" href={`/auth/${item}`} target={embedded ? '_blank' : undefined} rel={embedded ? 'noopener' : undefined}><ProviderIcon provider={item} /> Continue with {providerNames[item]}{embedded && ' (new tab)'}</a>
         : <button key={item} className="button outline" onClick={() => setProvider(item)}><ProviderIcon provider={item} /> Continue with {providerNames[item]}</button>)}
-    </div> : <form onSubmit={submit}>
+    </div> : provider === 'email' ? <EmailSignIn onBusy={setBusy} onBack={() => setProvider(undefined)} onSignIn={onSignIn} /> : <form onSubmit={submit}>
       <label>Name<input id="signin-name" name="name" autoComplete="name" required maxLength={60} /></label>
       <label>Email<input id="signin-email" name="email" type="email" autoComplete="email" required maxLength={254} /></label>
       <PhotoField label="Profile photo" photo={photo} onChange={setPhoto} />
@@ -70,6 +80,70 @@ export function SignInDialog({ providers, onClose, onSignIn }: { providers: Auth
       {!providers.linkedin && <div><strong>LinkedIn</strong><code>LINKEDIN_CLIENT_ID</code><code>LINKEDIN_CLIENT_SECRET</code><code>/auth/linkedin/callback</code></div>}
     </details>}
   </Dialog>;
+}
+
+type EmailChallenge = { delivery: 'preview' | 'resend'; previewCode?: string; expiresInSeconds: number; resendInSeconds: number };
+
+function EmailSignIn({ onBusy, onBack, onSignIn }: { onBusy: (value: boolean) => void; onBack: () => void; onSignIn: (next: Auth) => void }) {
+  const [email, setEmail] = useState('');
+  const [name, setName] = useState('');
+  const [code, setCode] = useState('');
+  const [challenge, setChallenge] = useState<EmailChallenge>();
+  const [resendUntil, setResendUntil] = useState(0);
+  const [seconds, setSeconds] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    if (!resendUntil) return;
+    const timer = window.setInterval(() => {
+      const remaining = Math.max(0, Math.ceil((resendUntil - Date.now()) / 1000));
+      setSeconds(remaining);
+      if (!remaining) window.clearInterval(timer);
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [resendUntil]);
+  function loading(value: boolean) { setBusy(value); onBusy(value); }
+  async function requestCode() {
+    loading(true);
+    setError('');
+    try {
+      const result: EmailChallenge = await authFetch('email/request-code', 'POST', { email, name });
+      setChallenge(result);
+      setCode('');
+      setResendUntil(Date.now() + result.resendInSeconds * 1000);
+      setSeconds(result.resendInSeconds);
+    } catch (problem) { setError((problem as Error).message); }
+    finally { loading(false); }
+  }
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!challenge) { await requestCode(); return; }
+    loading(true);
+    setError('');
+    try { onSignIn(await authRequest('email/verify-code', 'POST', { email, code })); }
+    catch (problem) { setError((problem as Error).message); }
+    finally { loading(false); }
+  }
+  return <form onSubmit={submit}>
+    {!challenge ? <>
+      <label>Email<input type="email" autoComplete="email" required maxLength={254} value={email} onChange={(event) => setEmail(event.target.value)} /></label>
+      <label>Name <span className="optional">(optional)</span><input autoComplete="name" maxLength={60} value={name} onChange={(event) => setName(event.target.value)} /></label>
+    </> : <>
+      {challenge.delivery === 'preview' ? <p className="preview-inbox" role="status">Preview inbox: code <strong>{challenge.previewCode}</strong></p>
+        : <p>Code sent to <strong>{email}</strong>.</p>}
+      <label>Verification code<input key={challenge.previewCode ?? resendUntil} autoFocus inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" maxLength={6}
+        required value={code} onChange={(event) => setCode(event.target.value.replace(/[^0-9]/g, ''))} /></label>
+      <button className="button outline small" type="button" disabled={busy || seconds > 0} onClick={() => void requestCode()}>{seconds ? `Resend code (${seconds}s)` : 'Resend code'}</button>
+    </>}
+    {error && <p className="error" role="alert">{error}</p>}
+    <div className="dialog-actions email-actions">
+      <button className="button outline" type="button" disabled={busy} onClick={() => {
+        if (!challenge) onBack();
+        else { setChallenge(undefined); setCode(''); setError(''); }
+      }}><ArrowLeft size={16} /> {challenge ? 'Change email' : 'Back'}</button>
+      <button className="button primary" disabled={busy || Boolean(challenge && code.length !== 6)}>{challenge ? 'Verify & Sign in' : 'Send 6-digit code'}</button>
+    </div>
+  </form>;
 }
 
 export function ProfileDialog({ member, mutate, onClose }: { member: Member; mutate: Mutation; onClose: () => void }) {
