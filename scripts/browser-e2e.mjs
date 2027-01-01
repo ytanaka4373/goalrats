@@ -16,11 +16,8 @@ const destination = await mkdtemp(resolve(outputs, mobile ? 'mobile-' : 'desktop
 const work = await mkdtemp(resolve(tmpdir(), 'goalrats-browser-'));
 const photo = resolve(work, 'proof.png');
 await writeFile(photo, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg==', 'base64'));
-for (const key of ['RESEND_API_KEY', 'EMAIL_FROM', 'APP_BASE_URL']) delete process.env[key];
+delete process.env.APP_BASE_URL;
 process.env.ALLOW_PREVIEW_AUTH = 'true';
-const now = Date.now;
-let offset = 0;
-Date.now = () => now() + offset;
 const server = createApp(resolve(work, 'state.json')).listen(port, '127.0.0.1');
 await once(server, 'listening');
 const existingCdp = process.env.E2E_CDP;
@@ -103,7 +100,6 @@ try {
     await writeFile(resolve(destination, `screen-${String(++captures).padStart(2, '0')}-${name}.png`), Buffer.from(data, 'base64'));
   };
   const account = async () => evaluate("fetch('/api/auth/me').then(r => r.json()).then(result => result.user?.id)");
-  const codeField = 'dialog input[autocomplete="one-time-code"]';
   await send('Page.enable');
   await send('Runtime.enable');
   await send('Emulation.setDeviceMetricsOverride', { width: mobile ? 390 : 1366, height: mobile ? 760 : 900, deviceScaleFactor: 1, mobile });
@@ -112,34 +108,18 @@ try {
   assert.equal(navigation.errorText, undefined);
   await send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: destination });
   const openEmail = () => click(named('Sign in'));
-  const request = async (email) => {
-    await fill('dialog input[type="email"]', email);
-    await click(named('Send 6-digit code', 'dialog button'));
-    const inbox = q('dialog .preview-inbox strong');
-    await observe(inbox);
-    const code = await evaluate(`${inbox}.textContent`);
-    assert.match(code, /^\d{6}$/);
-    return code;
-  };
-  const verify = async (code) => {
-    await fill(codeField, code);
-    await click(named('Verify & Sign in', 'dialog button'));
-  };
   const alert = (text) => observe(`${q('dialog [role="alert"]')}?.textContent.includes(${JSON.stringify(text)})`);
   const email = 'browser@example.test';
+  const password = 'browser-test-password';
+  const submit = async (value) => {
+    await fill('dialog input[type="email"]', email);
+    await fill('dialog input[type="password"]', value);
+    await click(q('dialog .dialog-actions button'));
+  };
   await openEmail();
+  await click(named('Create account', 'dialog [role="group"] button'));
   await fill('dialog input[autocomplete="name"]', 'Browser Friend');
-  const first = await request(email);
-  await capture('preview-inbox');
-  await verify(first === '000000' ? '999999' : '000000');
-  await alert('Incorrect code');
-  await capture('wrong-code');
-  offset += 600_000;
-  await verify(first);
-  await alert('Code expired');
-  await capture('expired-code');
-  await click(named('Change email', 'dialog button'));
-  await verify(await request(email));
+  await submit(password);
   await observe(`${q('.account-pill')}?.title === 'Browser Friend'`);
   const user = await account();
   assert.ok(user);
@@ -149,12 +129,13 @@ try {
   await click(named('Sign out'));
   await observe(named('Sign in'));
   assert.equal(await account(), undefined);
-  offset += 60_000;
   await openEmail();
-  await verify(await request(email));
+  await submit('wrong-browser-password');
+  await alert('Incorrect email or password');
+  await submit(password);
   await observe(`${q('.account-pill')}?.title === 'Browser Friend'`);
   assert.equal(await account(), user);
-  console.log('Email sign-up, wrong code, expired code, full reload, sign-out, sign-back-in: OK');
+  console.log('Password sign-up, wrong password, full reload, sign-out, sign-back-in: OK');
 
   await click(named('New Group'));
   await fill('#group-name', 'Chrome Goal Crew');
@@ -170,7 +151,14 @@ try {
   await fill('#goal-key-result', result);
   await observe(`${q('.title-counter')}?.textContent === '144 / 144' && ${q('#goal-title-status .measurable')}`);
   await capture('okr-limit');
+  const goalRoot = (await send('DOM.getDocument')).root;
+  const goalInput = await send('DOM.querySelector', { nodeId: goalRoot.nodeId, selector: 'dialog input[aria-label="Goal photo"]' });
+  assert.ok(goalInput.nodeId);
+  await send('DOM.setFileInputFiles', { nodeId: goalInput.nodeId, files: [photo] });
+  await observe(q('dialog img[alt="Goal photo preview"]'));
   await click(named('Add goal', 'dialog button'));
+  await observe(`${q('.goal-card .goal-photo')}?.naturalWidth > 0`);
+  await capture('goal-photo');
   await observe(q('.goal-card .card-menu summary'));
   await click(q('.goal-card .card-menu summary'));
   await click(named('Edit goal'));
@@ -293,7 +281,6 @@ try {
   console.log('Admin metrics: non-admin UI and API 403, preview access, live chart, refresh, feature counts and CSV export OK');
   console.log(`Chrome ${mobile ? 'mobile' : 'desktop'} evidence: ${destination}`);
 } finally {
-  Date.now = now;
   ws?.close();
   await closeTab?.().catch(() => {});
   if (chrome && chrome.pid && chrome.exitCode === null && chrome.signalCode === null) {

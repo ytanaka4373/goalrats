@@ -20,6 +20,11 @@ export function GroupPicture({ group }: { group: Group }) {
     : <GroupIcon icon={group.emoji} />;
 }
 
+export function GoalPhoto({ goal }: { goal: Goal }) {
+  const url = usePhotoUrl(goal.photoUrl);
+  return url ? <img className="goal-photo" src={url} alt={`Photo for ${goal.title}`} loading="lazy" /> : null;
+}
+
 export function VisibilityBadge({ visibility }: { visibility: Visibility }) {
   const Icon = visibility === 'public' ? Globe : Lock;
   return <span className="visibility-badge"><Icon size={14} aria-hidden="true" /> {visibility === 'public' ? 'Public' : 'Private'}</span>;

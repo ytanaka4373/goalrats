@@ -101,6 +101,7 @@ h1, h2, h3, p { margin: 0; }
 .card-menu button:hover { background: #f1e6db; }
 .goal-card h3 { font: 650 21px/1.2 var(--heading); margin: 11px 0 4px; letter-spacing: -.02em; }
 .goal-notes { color: var(--muted); font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.goal-photo { display: block; width: 100%; max-height: 240px; object-fit: contain; background: var(--paper); border: 1px solid #e8ded3; border-radius: 8px; margin: 8px 0; }
 .card-bottom { margin-top: auto; padding-top: 13px; flex-wrap: wrap; }
 .status-pill { position: relative; display: inline-flex; align-items: center; gap: 5px; padding: 5px 6px; border-radius: 6px; font-size: 10px; font-weight: 700; white-space: nowrap; }
 .not_started { background: #f0ebe5; color: #62544b; } .achieved { background: #e3eee1; color: #315e39; }

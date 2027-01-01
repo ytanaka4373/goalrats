@@ -126,6 +126,29 @@ export function seed() {
   return withUnexpectedMoments({ ...state, checkins: seedCheckins(state), discoverySeeded: true });
 }
 
+export function productionNotebook(state) {
+  if (state?.demoRemoved) return state;
+  const realGroups = (state?.groups ?? []).filter(({ id }) => !demoCovers.has(id));
+  const realGroupIds = new Set(realGroups.map(({ id }) => id));
+  const goals = (state?.goals ?? []).filter(({ groupId }) => realGroupIds.has(groupId));
+  const checkins = (state?.checkins ?? []).filter(({ groupId }) => realGroupIds.has(groupId));
+  const referencedMembers = new Set([
+    ...realGroups.flatMap(({ memberIds }) => memberIds),
+    ...goals.map(({ authorId }) => authorId),
+    ...checkins.flatMap(({ authorId, comments }) => [authorId, ...comments.map((comment) => comment.authorId)]),
+  ]);
+  const demoMembers = new Set(members.map(({ id }) => id));
+  return {
+    ...state,
+    groups: realGroups.map((group) => ['public', 'private'].includes(group.visibility) ? group : { ...group, visibility: 'private' }),
+    members: (state?.members ?? []).filter(({ id, account }) => account || !demoMembers.has(id) || referencedMembers.has(id)),
+    goals, checkins,
+    unexpectedMoments: (state?.unexpectedMoments ?? []).filter(({ groupId }) => realGroupIds.has(groupId)),
+    discoverySeeded: true,
+    demoRemoved: true,
+  };
+}
+
 export function migrateDiscovery(state) {
   if (state.discoverySeeded && Array.isArray(state.checkins) && state.groups.every((group) => ['public', 'private'].includes(group.visibility))) return state;
   const demo = seed();

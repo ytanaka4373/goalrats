@@ -51,12 +51,12 @@ export function mountAuth(app, { storage, register, lookup, previewAdmin }) {
     storage.set('auth', store);
   }
   const sign = (value) => createHmac('sha256', authSecret).update(value).digest('base64url');
-  const adminKeys = new Set(['yuki.tnak@gmail.com', ...(process.env.ADMIN_EMAILS ?? '').split(',')]
-    .map(emailAddress).filter(Boolean).flatMap((email) => [
-      sign(`email-account:direct::${email}`),
-      sign(`email-account:resend::${email}`),
-    ]));
-  const isAdmin = (member) => Boolean(member?.account?.provider === 'email' && !member.account.preview && adminKeys.has(member.account.key));
+  const adminEmails = ['yuki.tnak@gmail.com', ...(process.env.ADMIN_EMAILS ?? '').split(',')].map(emailAddress).filter(Boolean);
+  const verifiedAdminKeys = new Set(adminEmails.map((email) => sign(`email-account:resend::${email}`)));
+  const passwordAdminKeys = new Set(adminEmails.map((email) => sign(`email-account:direct::${email}`)));
+  const approvedAdminIds = new Set((process.env.ADMIN_MEMBER_IDS ?? '').split(',').map((id) => id.trim()).filter(Boolean));
+  const isAdmin = (member) => Boolean(member?.account?.provider === 'email' && !member.account.preview &&
+    (verifiedAdminKeys.has(member.account.key) || (approvedAdminIds.has(member.id) && passwordAdminKeys.has(member.account.key))));
   const canAdmin = (req, res) => {
     const member = res.locals.accountMember;
     return member ? isAdmin(member) : process.env.ALLOW_PREVIEW_AUTH === 'true' && previewAdmin(req.get('X-Wishbook-Member'));

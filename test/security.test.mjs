@@ -1,21 +1,26 @@
 import assert from 'node:assert/strict';
+import { createHmac, scryptSync } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { initializeAuth } from '../server/auth.mjs';
 import { createApp } from '../server/index.mjs';
 import { metricsSnapshot } from '../server/metrics.mjs';
+import { localStorage } from '../server/storage.mjs';
 
 const photo = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg==';
 
-async function setup(t, options = {}) {
+async function setup(t, options = {}, prepare) {
   const vars = { NODE_ENV: 'production', ALLOW_PREVIEW_AUTH: '', APP_BASE_URL: '', TRUST_PROXY_HOPS: '', SESSION_SECRET: '',
-    RESEND_API_KEY: '', EMAIL_FROM: '', ADMIN_EMAILS: '', ...options };
+    RESEND_API_KEY: '', EMAIL_FROM: '', ADMIN_EMAILS: '', ADMIN_MEMBER_IDS: '', ...options };
   const old = Object.fromEntries(Object.keys(vars).map((key) => [key, process.env[key]]));
   Object.assign(process.env, vars);
   const dir = await mkdtemp(join(tmpdir(), 'goalrats-security-'));
-  const server = createApp(join(dir, 'wishbook.json')).listen(0, '127.0.0.1');
+  const file = join(dir, 'wishbook.json');
+  if (prepare) prepare(localStorage(file));
+  const server = createApp(file).listen(0, '127.0.0.1');
   t.after(async () => {
     for (const key of Object.keys(vars)) {
       if (old[key] === undefined) delete process.env[key];
@@ -26,9 +31,9 @@ async function setup(t, options = {}) {
   });
   await once(server, 'listening');
   const base = `http://127.0.0.1:${server.address().port}`;
-  return (path, method = 'GET', body, headers) => fetch(base + path, { method, headers: {
+  return Object.assign((path, method = 'GET', body, headers) => fetch(base + path, { method, headers: {
     ...(body ? { 'Content-Type': 'application/json' } : {}), ...headers,
-  }, ...(body ? { body: JSON.stringify(body) } : {}), redirect: 'manual' });
+  }, ...(body ? { body: JSON.stringify(body) } : {}), redirect: 'manual' }), { dir });
 }
 
 const cookie = (response, name = 'goalrats_session') => response.headers.getSetCookie().find((item) => item.startsWith(name + '='))?.split(';')[0];
@@ -79,12 +84,21 @@ test('Cross-origin writes are denied before handling JSON or acting as a member'
 });
 
 test('Metrics require an allowlisted account, even if a non-admin claims the preview actor', async (t) => {
-  const send = await setup(t, { ADMIN_EMAILS: ' Staff@Example.test , ' });
+  const password = 'strong-password-123';
+  const send = await setup(t, { ADMIN_EMAILS: ' Staff@Example.test , ', ADMIN_MEMBER_IDS: 'account-approved' }, (storage) => {
+    const auth = initializeAuth();
+    const key = createHmac('sha256', auth.secret).update('email-account:direct::yuki.tnak@gmail.com').digest('base64url');
+    const salt = 'test-salt';
+    auth.passwords[key] = { salt, hash: scryptSync(password, salt, 64).toString('base64url') };
+    storage.set('auth', auth);
+    storage.set('state', { members: [{ id: 'account-approved', name: 'Yuki', createdAt: new Date().toISOString(),
+      account: { provider: 'email', key, preview: false } }] });
+  });
   const path = '/api/admin/metrics';
   const actor = { 'X-Wishbook-Member': 'yuki' };
   assert.equal((await send(path, 'GET', undefined, actor)).status, 403);
-  for (const [email, allowed] of [['yuki.tnak@gmail.com', true], ['staff@example.test', true], ['friend@example.test', false]]) {
-    const response = await send('/api/auth/email/signup', 'POST', { email, name: 'Test Friend', password: 'strong-password-123' });
+  for (const [email, allowed] of [['yuki.tnak@gmail.com', true], ['staff@example.test', false], ['friend@example.test', false]]) {
+    const response = await send(`/api/auth/email/${allowed ? 'signin' : 'signup'}`, 'POST', { email, name: 'Test Friend', password });
     assert.equal(response.status, 200);
     assert.equal((await response.json()).isAdmin, allowed);
     const headers = { ...actor, Cookie: cookie(response) };
@@ -94,7 +108,7 @@ test('Metrics require an allowlisted account, even if a non-admin claims the pre
     if (allowed) {
       assert.equal(data.headers.get('cache-control'), 'no-store');
       const metrics = await data.json();
-      assert.equal(metrics.users.recentSignups, email.startsWith('yuki') ? 1 : 2);
+      assert.equal(metrics.users.recentSignups, 1);
       assert.equal(metrics.users.verifiedEmail, metrics.users.recentSignups);
       assert.ok(!JSON.stringify(metrics).includes(email));
     } else {
@@ -102,6 +116,15 @@ test('Metrics require an allowlisted account, even if a non-admin claims the pre
       assert.equal((await send(path, 'GET', undefined, headers)).status, 403);
     }
   }
+});
+
+test('Fresh production notebooks have no demo content and a Yuki-address signup is not automatically an admin', async (t) => {
+  const send = await setup(t);
+  assert.deepEqual(await (await send('/api/state')).json(), { members: [], groups: [], goals: [], checkins: [], unexpectedMoments: [] });
+  const account = await send('/api/auth/email/signup', 'POST', { email: 'yuki.tnak@gmail.com', name: 'New user', password: 'strong-password-123' });
+  assert.equal(account.status, 200);
+  assert.equal((await account.json()).isAdmin, false);
+  assert.equal((await send('/api/admin/metrics', 'GET', undefined, { Cookie: cookie(account) })).status, 403);
 });
 
 test('Preview metrics count accepted activity and reject unauthenticated or invalid events', async (t) => {
@@ -192,7 +215,35 @@ test('Production isolates private content and applies goal, check-in and group o
   assert.equal((await write(friend, '/goals/bulk', 'POST', goalInput)).status, 403);
   const created = await write(owner, '/goals', 'POST', goalInput);
   const goal = (await created.json()).goals.at(-1);
+  assert.equal(goal.photoUrl, undefined);
   const goalPath = '/goals/' + goal.id;
+  const svg = 'data:image/svg+xml;base64,PHN2Zy8+';
+  assert.equal((await write(owner, '/goals', 'POST', { ...goalInput, photo: svg })).status, 400);
+  assert.equal((await write(owner, goalPath, 'PATCH', { photo: svg })).status, 400);
+  assert.equal((await write(friend, goalPath, 'PATCH', { photo })).status, 403);
+  const addedPhoto = await write(owner, '/goals', 'POST', { ...goalInput, titles: ['Goal with a photo'], photo });
+  assert.equal(addedPhoto.status, 200);
+  const photographed = (await addedPhoto.json()).goals.at(-1);
+  const imageGoalPath = '/goals/' + photographed.id;
+  const replacedPhoto = await write(owner, imageGoalPath, 'PATCH', { photo });
+  assert.equal(replacedPhoto.status, 200);
+  const replacement = (await replacedPhoto.json()).goals.at(-1).photoUrl;
+  assert.notEqual(replacement, photographed.photoUrl);
+  const diskPath = (url) => join(send.dir, url.slice(1));
+  await assert.rejects(stat(diskPath(photographed.photoUrl)), { code: 'ENOENT' });
+  assert.equal((await send(replacement, 'GET', undefined, outsider.headers)).status, 404);
+  const goalImage = await send(replacement, 'GET', undefined, friend.headers);
+  assert.equal(goalImage.status, 200);
+  assert.match(goalImage.headers.get('Content-Type'), /^image\/png/);
+  assert.equal(goalImage.headers.get('X-Content-Type-Options'), 'nosniff');
+  const removedPhoto = await write(owner, imageGoalPath, 'PATCH', { photo: null });
+  assert.equal(removedPhoto.status, 200);
+  assert.equal((await removedPhoto.json()).goals.at(-1).photoUrl, undefined);
+  await assert.rejects(stat(diskPath(replacement)), { code: 'ENOENT' });
+  const beforeDelete = await write(owner, imageGoalPath, 'PATCH', { photo });
+  const deletedPhoto = (await beforeDelete.json()).goals.at(-1).photoUrl;
+  assert.equal((await write(owner, imageGoalPath, 'DELETE')).status, 200);
+  await assert.rejects(stat(diskPath(deletedPhoto)), { code: 'ENOENT' });
   assert.equal((await write(friend, goalPath, 'PATCH', { status: 'achieved' })).status, 403);
   assert.equal((await write(friend, goalPath, 'DELETE')).status, 403);
   assert.equal((await write(friend, goalPath + '/reactions', 'POST', { emoji: '🔥' })).status, 200);

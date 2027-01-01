@@ -9,7 +9,7 @@ const readOptions = { ...privateBlob, useCache: false };
 const documentReadOptions = { ...readOptions, headers: { 'Accept-Encoding': 'identity' } };
 const leaseDuration = 30_000;
 
-export async function blobStorage(initialize, blobs = { del, get, put }) {
+export async function blobStorage(initialize, blobs = { del, get, put }, migrateState) {
   async function read() {
     const result = await blobs.get(documentPath, documentReadOptions);
     if (!result) return;
@@ -50,6 +50,14 @@ export async function blobStorage(initialize, blobs = { del, get, put }) {
       await pause(70 + retry * 25);
     }
     throw new Error('The GoalRats Blob notebook is busy.');
+  }
+
+  const state = initial.document.values.state;
+  if (migrateState && migrateState(state) !== state) {
+    const { document, etag } = await open(true);
+    document.values.state = migrateState(document.values.state);
+    delete document.lease;
+    await save(document, etag);
   }
 
   return scopedStorage(initial.document.values.auth.secret, async (write) => {

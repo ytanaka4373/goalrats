@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { demoCover, demoPortrait, migrateDiscovery, seed, withUnexpectedMoments } from './seed.mjs';
+import { demoCover, demoPortrait, migrateDiscovery, productionNotebook, seed, withUnexpectedMoments } from './seed.mjs';
 import { decodePhoto, mountCheckins, mountUploads, photoError, removePhoto, savePhoto } from './checkins.mjs';
 import { initializeAuth, mountAuth } from './auth.mjs';
 import { mountSecurity, publicMode, uploadRequest } from './security.mjs';
@@ -43,7 +43,7 @@ function viewState(state, actor) {
 
 function photos(state) {
   return new Set([...state.checkins.map((item) => item.photoUrl), ...state.groups.map((group) => group.imageUrl),
-    ...state.members.map((member) => member.avatarUrl)].filter(Boolean));
+    ...state.members.map((member) => member.avatarUrl), ...state.goals.map((goal) => goal.photoUrl)].filter(Boolean));
 }
 
 function localFile() {
@@ -55,6 +55,7 @@ function localFile() {
 
 function initialize(key, value) {
   if (key === 'auth') return initializeAuth(value);
+  if (publicMode()) return productionNotebook(value);
   return value ? withUnexpectedMoments(migrateDiscovery(value)) : seed();
 }
 
@@ -65,14 +66,14 @@ export async function createPersistentApp({ requirePersistentStorage = false } =
     try { return createApp(undefined, storage); }
     catch (error) { await storage.close(); throw error; }
   }
-  if (process.env.BLOB_READ_WRITE_TOKEN) return createApp(undefined, await blobStorage(initialize));
+  if (process.env.BLOB_READ_WRITE_TOKEN) return createApp(undefined, await blobStorage(initialize, undefined, publicMode() ? productionNotebook : undefined));
   if (requirePersistentStorage) throw new Error('Configure Postgres or a private Vercel Blob store.');
   return createApp();
 }
 
 export function createApp(file, storage = localStorage(file ?? localFile())) {
   const app = express();
-  mountSecurity(app);
+  const limitGoalPhoto = mountSecurity(app);
   if (!storage.middleware) for (const key of ['state', 'auth']) {
     const existing = storage.get(key);
     const value = initialize(key, existing);
@@ -124,6 +125,7 @@ export function createApp(file, storage = localStorage(file ?? localFile())) {
   app.use('/api', (req, res, next) => {
     (uploadRequest({ method: req.method, path: '/api' + req.path }) ? uploadJson : json)(req, res, next);
   });
+  app.use(limitGoalPhoto);
   if (storage.middleware) app.use(['/api', '/uploads'], storage.middleware);
   const canAdmin = mountAuth(app, {
     storage,
@@ -180,6 +182,7 @@ export function createApp(file, storage = localStorage(file ?? localFile())) {
     if (item) return canView(groupFor(item.groupId), actor);
     const group = state.groups.find((item) => item.imageUrl === url);
     if (group) return canView(group, actor);
+    if (state.goals.some((goal) => goal.photoUrl === url && canView(groupFor(goal.groupId), actor))) return true;
     return viewState(state, actor).members.some((member) => member.avatarUrl === url);
   });
 
@@ -306,7 +309,7 @@ export function createApp(file, storage = localStorage(file ?? localFile())) {
 
   app.post(['/api/goals', '/api/goals/bulk'], (req, res) => {
     const state = getState();
-    const { groupId, groupIds = [groupId], authorId, year, category, notes, titles } = req.body ?? {};
+    const { groupId, groupIds = [groupId], authorId, year, category, notes, titles, photo } = req.body ?? {};
     if (!Array.isArray(groupIds) || !groupIds.length || groupIds.length > 50 ||
       groupIds.some((id) => typeof id !== 'string' || !id) || new Set(groupIds).size !== groupIds.length ||
       (groupId !== undefined && (groupIds.length !== 1 || groupIds[0] !== groupId))) return reject(res, 'Choose up to 50 different groups.');
@@ -327,12 +330,18 @@ export function createApp(file, storage = localStorage(file ?? localFile())) {
       if (length > MAX_GOAL_TITLE_LENGTH) return reject(res, `Goal ${index + 1}: ${length} / ${MAX_GOAL_TITLE_LENGTH} characters.`);
     }
     if (clean(notes).length > 2000) return reject(res, 'Keep notes to 2,000 characters or less.');
+    const bulk = /\/bulk\/?$/i.test(req.path);
+    const image = decodePhoto(photo);
+    if (photo != null && (bulk || titles.length !== 1 || !image)) return reject(res, bulk || titles.length !== 1 ? 'Attach a photo to one goal at a time.' : photoError());
     const now = clock();
-    const goals = groupIds.flatMap((groupId) => titles.map((title) => ({
-      id: randomUUID(), groupId, authorId, year, category, title: clean(title), notes: clean(notes),
-      status: 'not_started', reactions: emptyReactions(), createdAt: now, updatedAt: now,
-    })));
-    commit({ ...state, goals: [...state.goals, ...goals] }, res, /\/bulk\/?$/i.test(req.path) && 'quickListSaves');
+    return persistPhoto(image, (photoUrl) => {
+      const goals = groupIds.flatMap((groupId) => titles.map((title) => ({
+        id: randomUUID(), groupId, authorId, year, category, title: clean(title), notes: clean(notes),
+        status: 'not_started', reactions: emptyReactions(), createdAt: now, updatedAt: now,
+        ...(photoUrl ? { photoUrl } : {}),
+      })));
+      commit({ ...state, goals: [...state.goals, ...goals] }, res, bulk && 'quickListSaves');
+    });
   });
 
   app.patch('/api/goals/:id', (req, res) => {
@@ -341,12 +350,14 @@ export function createApp(file, storage = localStorage(file ?? localFile())) {
     if (!editable) return;
     const { goal: original, group } = editable;
     if ((publicMode() || group.accountOwned) && original.authorId !== res.locals.actor) return reject(res, 'Only the author can edit this goal.', 403);
-    const { title, notes, category, status, yearEndNote, undoRollover } = req.body ?? {};
+    const { title, notes, category, status, yearEndNote, undoRollover, photo } = req.body ?? {};
     if (title !== undefined && !validGoalTitle(clean(title))) return reject(res, `Enter a goal up to ${MAX_GOAL_TITLE_LENGTH} characters.`);
     if ((notes !== undefined && (typeof notes !== 'string' || clean(notes).length > 2000)) ||
       (yearEndNote !== undefined && (typeof yearEndNote !== 'string' || clean(yearEndNote).length > 2000)) ||
       (category !== undefined && !categories.includes(category)) ||
       (status !== undefined && !statuses.includes(status))) return reject(res, 'Check the goal details and try again.');
+    const image = decodePhoto(photo);
+    if (photo != null && !image) return reject(res, photoError());
     const now = clock();
     const sharedEdit = title !== undefined || category !== undefined || status !== undefined;
     const copies = sharedEdit && original.authorId === res.locals.actor
@@ -377,7 +388,14 @@ export function createApp(file, storage = localStorage(file ?? localFile())) {
       }
       goals.set(goal.id, goal);
     }
-    commit({ ...state, goals: [...goals.values()] }, res);
+    return persistPhoto(image, (photoUrl) => {
+      if (photo !== undefined) {
+        const goal = goals.get(original.id);
+        if (photoUrl) goal.photoUrl = photoUrl;
+        else delete goal.photoUrl;
+      }
+      commit({ ...state, goals: [...goals.values()] }, res);
+    });
   });
 
   app.post('/api/goals/:id/reactions', (req, res) => {

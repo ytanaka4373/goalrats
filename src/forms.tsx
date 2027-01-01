@@ -28,6 +28,7 @@ export function GoalForm({ state, active, enforceAuthor, group, defaultGroup, go
   const [objective, setObjective] = useState('');
   const [keyResult, setKeyResult] = useState('');
   const [notes, setNotes] = useState(goal?.notes ?? '');
+  const [photo, setPhoto] = useState<File | null>();
   const [list, setList] = useState('');
   const [quick, setQuick] = useState(false);
   const [error, setError] = useState('');
@@ -71,8 +72,9 @@ export function GoalForm({ state, active, enforceAuthor, group, defaultGroup, go
         ...(goalTitle !== goal.title ? { title: goalTitle } : {}),
         ...(notes !== goal.notes ? { notes } : {}),
         ...(category !== goal.category ? { category } : {}),
+        photo: await photoPayload(photo),
       });
-      else await mutate(quick ? '/goals/bulk' : '/goals', 'POST', { groupIds, authorId: group && chooseAuthor ? author : active, year: goalYear, category, titles, notes: quick ? '' : notes });
+      else await mutate(quick ? '/goals/bulk' : '/goals', 'POST', { groupIds, authorId: group && chooseAuthor ? author : active, year: goalYear, category, titles, notes: quick ? '' : notes, photo: quick ? undefined : await photoPayload(photo) });
       onSaved(titles.length, goalYear, Boolean(goal));
       onClose();
     } catch (err) { setError((err as Error).message); }
@@ -98,7 +100,7 @@ export function GoalForm({ state, active, enforceAuthor, group, defaultGroup, go
           <label>Year<input id="goal-year" name="year" type="number" min="1900" max="9998" required value={goalYear || ''} onChange={(e) => setGoalYear(Number(e.target.value))} /></label>
         </div>
       </>}
-      {shared && <p className="field-hint">Title, category and status sync across groups. Notes stay in this group.</p>}
+      {shared && <p className="field-hint">Title, category and status sync across groups. Notes and photo edits stay in this group.</p>}
       {quick
         ? <div><label>Goals <span className="field-hint">One goal per line, up to {MAX_GOAL_TITLE_LENGTH} characters.</span><textarea id="goal-list" name="titles" className="ruled-input" rows={5} value={list} aria-invalid={Boolean(longLine)} aria-describedby={longLine ? 'goal-list-limit' : undefined} onChange={(e) => { setList(e.target.value); if (quickListEntries(e.target.value).length) setError(''); }} /></label>
           {longLine && <p id="goal-list-limit" className="error" role="status">Line {longLine.line}: {longLine.length} / {MAX_GOAL_TITLE_LENGTH} characters.</p>}</div>
@@ -114,7 +116,8 @@ export function GoalForm({ state, active, enforceAuthor, group, defaultGroup, go
               <span className={`title-counter${longTitle ? ' over' : length >= 120 ? ' near' : ''}`} aria-label={`${length} of ${MAX_GOAL_TITLE_LENGTH} characters`}>{length} / {MAX_GOAL_TITLE_LENGTH}</span>
             </div>
           </div>
-          <label>Notes <span className="optional">(optional)</span><textarea id="goal-notes" name="notes" rows={3} maxLength={2000} value={notes} onChange={(e) => setNotes(e.target.value)} /></label></>}
+          <label>Notes <span className="optional">(optional)</span><textarea id="goal-notes" name="notes" rows={3} maxLength={2000} value={notes} onChange={(e) => setNotes(e.target.value)} /></label>
+          <PhotoField label="Goal photo" current={goal?.photoUrl} photo={photo} onChange={setPhoto} /></>}
       <label>{quick ? 'Category for this list' : 'Category'}<select id="goal-category" name="category" value={category} onChange={(e) => setCategory(e.target.value as Category)}>{categories.map((item) => <option key={item}>{item}</option>)}</select></label>
       {error && <p role="alert" className="error">{error}</p>}
       <div className="dialog-actions"><button type="button" className="button outline" onClick={onClose}>Cancel</button><button className="button primary" disabled={saving || (!goal && (!groupIds.length || groupIds.length > 50)) || (quick ? Boolean(longLine) : longTitle)}>{saving ? 'Saving…' : goal ? 'Save changes' : quick ? `Add ${titles.length || ''} goal${titles.length === 1 ? '' : 's'}` : 'Add goal'}</button></div>

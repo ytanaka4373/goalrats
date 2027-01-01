@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight, Check, ChevronLeft, ChevronRight, Circle, Clock3, Mail, PartyPopper, Plus, RotateCcw, Shuffle, Sparkles, Trophy, Users, X } from 'lucide-react';
-import { Avatar, AvatarStack, GroupIcon, Reactions, RolloverDialog } from './components';
+import { Avatar, AvatarStack, GoalPhoto, GroupIcon, Reactions, RolloverDialog } from './components';
 import { completion, hasRolloverCopy, statuses, type Cheer, type Goal, type Group, type Member, type Mutation, type Status } from './model';
 
 export function Walkthrough({ group, members, goals, allGoals, copiesOf, year, editorId, mutate, onBegin, onClose, onNextYear, onAddGoal, onAnnualRecap }: {
@@ -188,6 +188,7 @@ export function Walkthrough({ group, members, goals, allGoals, copiesOf, year, e
               <p className="handwritten">Metas {year} — {author.name}</p>
               <span className="category-tag">{goal.category}</span>
               <h2>{goal.title}</h2>{goal.notes && <p className="goal-notes">{goal.notes}</p>}
+              <GoalPhoto goal={goal} />
               {canEdit && <div className="review-actions">
                 <button className="button review-status achieved" aria-pressed={goal.status === 'achieved'} disabled={saving} onClick={() => setStatus('achieved')}><PartyPopper size={16} /> Achieved!</button>
                 <button className="button review-status in_progress" aria-pressed={goal.status === 'in_progress'} disabled={saving} onClick={() => setStatus('in_progress')}><Clock3 size={16} /> In progress / Partial</button>

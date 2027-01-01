@@ -5,7 +5,7 @@ import { ActivitySummary, CheckinFeed, CheckinForm, Leaderboard } from './activi
 import { activeStreak } from './activity-stats.mjs';
 import { AdminMetrics } from './admin';
 import { authRequest, ProfileDialog, SignInDialog, type Auth } from './auth';
-import { Avatar, AvatarStack, Dialog, GroupPicture, Reactions, RolloverDialog, StatusSelect, VisibilityBadge } from './components';
+import { Avatar, AvatarStack, Dialog, GoalPhoto, GroupPicture, Reactions, RolloverDialog, StatusSelect, VisibilityBadge } from './components';
 import { GoalForm, GroupForm, ManageGroup } from './forms';
 import { categories, completion, hasRolloverCopy, statuses, yearOptions, type Cheer, type Goal, type Group, type Mutation, type State, type Status } from './model';
 import { readView, storeView, viewUrl, yearFor, type GroupTab, type View } from './navigation';
@@ -458,6 +458,7 @@ function GoalCard({ goal, showYear, badges, alsoIn, mixedStatus, busy, canEdit, 
     {badges.length > 0 && <div className="goal-group-badges">{alsoIn && <span>Also in:</span>}{badges.map((item) => <span className="goal-group-badge" key={item.id}><GroupPicture group={item} /> {item.name}</span>)}</div>}
     {mixedStatus && <p className="field-hint">Status differs by group.</p>}
     {goal.notes && <p className="goal-notes">{goal.notes}</p>}
+    <GoalPhoto goal={goal} />
     <div className="card-bottom"><StatusSelect status={goal.status} title={goal.title} disabled={busy || !canEdit} onChange={onStatus} />
       <Reactions item={goal} disabled={busy || !canReact} onReaction={onReaction} />
     </div>

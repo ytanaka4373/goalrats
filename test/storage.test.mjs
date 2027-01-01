@@ -10,7 +10,7 @@ import { createHandler } from '../api/index.mjs';
 import { blobStorage } from '../server/blob-storage.mjs';
 import { createApp } from '../server/index.mjs';
 import { initializeAuth } from '../server/auth.mjs';
-import { seed } from '../server/seed.mjs';
+import { productionNotebook, seed } from '../server/seed.mjs';
 
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg==', 'base64');
 const photo = `data:image/png;base64,${png.toString('base64')}`;
@@ -112,6 +112,24 @@ test('Private Blob serializes writes and retains auth and images across instance
   assert.deepEqual(Buffer.from(await media.arrayBuffer()), png);
   assert.equal((await first(`/api/groups/${group.id}`, 'DELETE', undefined, auth)).status, 200);
   assert.ok(!objects.has(`goalrats${group.imageUrl}`));
+  const privateGroup = groups[1];
+  const goalResponse = await second('/api/goals', 'POST', { groupId: privateGroup.id, authorId: state.members.find((member) => member.signedInOnly).id,
+    category: 'Fun', year: 2026, titles: ['Real goal'], photo }, auth);
+  assert.equal(goalResponse.status, 200);
+  const goal = (await goalResponse.json()).goals.at(-1);
+  process.env.ALLOW_PREVIEW_AUTH = 'false';
+  const migrated = await serve(t, createApp(undefined, await blobStorage(initialize, blobs, productionNotebook)));
+  const cleaned = await (await migrated('/api/state', 'GET', undefined, auth)).json();
+  assert.deepEqual(cleaned.groups, [privateGroup]);
+  assert.deepEqual(cleaned.goals, [goal]);
+  assert.equal(cleaned.members.length, 1);
+  assert.deepEqual(cleaned.checkins, []);
+  assert.deepEqual(cleaned.unexpectedMoments, []);
+  assert.equal((await migrated(goal.photoUrl)).status, 404);
+  assert.deepEqual(Buffer.from(await (await migrated(goal.photoUrl, 'GET', undefined, auth)).arrayBuffer()), png);
+  const migratedDocument = JSON.parse(objects.get('goalrats/notebook.json').data);
+  assert.deepEqual(migratedDocument.values.state.groups.map(({ id }) => id), [privateGroup.id]);
+  assert.equal(migratedDocument.values.state.demoRemoved, true);
   failCommit = true;
   const failed = await second('/api/groups', 'POST', { name: 'Not persisted' }, auth);
   assert.equal(failed.status, 503);
@@ -126,15 +144,14 @@ test('Postgres persists auth, concurrent writes, metrics and private photos acro
   const first = await serve(t);
   const second = await serve(t);
   const email = `${randomUUID()}@example.test`;
-  const requested = await first(dispatch('/api/auth/email/request-code'), 'POST', { email, name: 'Test Friend' });
-  assert.equal(requested.status, 200);
-  const { previewCode } = await requested.json();
-  const browser = { Cookie: cookie(requested, 'goalrats_preview') };
-  const verified = await second('/api/auth/email/verify-code', 'POST', { email, code: previewCode, photo }, browser);
+  const password = 'test-password-123';
+  const createdAccount = await first(dispatch('/api/auth/email/signup'), 'POST', { email, name: 'Test Friend', password, photo });
+  assert.equal(createdAccount.status, 200);
+  const verified = await second('/api/auth/email/signin', 'POST', { email, password });
   assert.equal(verified.status, 200);
   const { user } = await verified.json();
   const auth = { Cookie: cookie(verified, 'goalrats_session') };
-  assert.equal((await first('/api/auth/email/verify-code', 'POST', { email, code: previewCode }, browser)).status, 400);
+  assert.equal((await first('/api/auth/email/signup', 'POST', { email, password, name: 'Test Friend' })).status, 409);
   const me = await (await first('/api/auth/me', 'GET', undefined, auth)).json();
   assert.equal(me.user.id, user.id);
 

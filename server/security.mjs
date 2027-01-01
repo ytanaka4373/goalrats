@@ -3,8 +3,13 @@ import { isIP } from 'node:net';
 export const publicMode = () => process.env.NODE_ENV === 'production' && process.env.ALLOW_PREVIEW_AUTH !== 'true';
 const safe = (req) => ['GET', 'HEAD', 'OPTIONS'].includes(req.method);
 const minute = 60_000;
+const goalPhotoRequest = (req) => (
+  (req.method === 'POST' && /^\/api\/goals\/?$/i.test(req.path)) ||
+  (req.method === 'PATCH' && /^\/api\/goals\/[^/]+\/?$/i.test(req.path))
+);
 export const uploadRequest = (req) => (
-  (req.method === 'POST' && /^\/api\/(?:checkins|groups|auth\/email\/verify-code)\/?$/i.test(req.path)) ||
+  goalPhotoRequest(req) ||
+  (req.method === 'POST' && /^\/api\/(?:checkins|groups|auth\/email\/signup)\/?$/i.test(req.path)) ||
   (req.method === 'PATCH' && /^\/api\/(?:profile|groups\/[^/]+)\/?$/i.test(req.path))
 );
 
@@ -62,7 +67,10 @@ export function mountSecurity(app) {
       if (!writes(req, res)) return;
     }
     if (/^\/api\/auth(?:\/|$)/i.test(req.path) && !safe(req) && !auth(req, res)) return;
-    if (uploadRequest(req) && !uploads(req, res)) return;
+    if (uploadRequest(req) && !goalPhotoRequest(req) && !uploads(req, res)) return;
     next();
   });
+  return (req, res, next) => {
+    if (!goalPhotoRequest(req) || req.body?.photo == null || uploads(req, res)) next();
+  };
 }
