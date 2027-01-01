@@ -1,19 +1,20 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { Activity, Check, ChevronDown, Flame, ImagePlus, Medal, MessageCircle, Plus, Send, Target, Trash2, Trophy, Users, X } from 'lucide-react';
-import { activeStreak, rankMembers } from './activity-stats.mjs';
+import { activeStreak, goalEffort, rankMembers } from './activity-stats.mjs';
 import { Avatar, Dialog, Reactions, VisibilityBadge } from './components';
-import { type Checkin, type Goal, type Group, type Member, type Mutation } from './model';
+import { statuses, type Checkin, type Goal, type Group, type Member, type Mutation } from './model';
 import { maxPhoto, photoData, photoError, photoLimitMB, photoTypes, usePhotoUrl } from './photos';
 
-export function CheckinForm({ group, active, goals, goal, mutate, onClose, onSaved }: {
-  group: Group; active: string; goals: Goal[]; goal?: Goal; mutate: Mutation; onClose: () => void; onSaved: () => void;
+export function CheckinForm({ group, active, goals = [], goal, quick = false, mutate, onClose, onSaved }: {
+  group: Group; active: string; goals?: Goal[]; goal?: Goal; quick?: boolean; mutate: Mutation; onClose: () => void; onSaved: () => void;
 }) {
   const [goalId, setGoalId] = useState(goal?.id ?? '');
   const [title, setTitle] = useState('');
   const [notes, setNotes] = useState('');
+  const [minutes, setMinutes] = useState('');
   const [file, setFile] = useState<File>();
   const [preview, setPreview] = useState('');
-  const [photoError, setPhotoError] = useState('');
+  const [uploadError, setPhotoError] = useState('');
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
   const input = useRef<HTMLInputElement>(null);
@@ -35,26 +36,28 @@ export function CheckinForm({ group, active, goals, goal, mutate, onClose, onSav
 
   async function submit(e: FormEvent) {
     e.preventDefault();
-    if (!title.trim()) { setError('Write a title for your check-in.'); return; }
+    if (saving) return;
+    const entryTitle = quick && goal ? goal.title.slice(0, 160).replace(/[\uD800-\uDBFF]$/u, '') : title;
+    if (!entryTitle.trim()) { setError('Write a title for your check-in.'); return; }
     setError('');
     setSaving(true);
     try {
       const photo = file ? await photoData(file) : undefined;
-      await mutate('/checkins', 'POST', { groupId: group.id, authorId: active, goalId, title, notes, photo });
+      await mutate('/checkins', 'POST', { groupId: group.id, authorId: active, goalId, title: entryTitle, notes, photo,
+        ...(goalId && minutes ? { effortMinutes: Number(minutes) } : {}) });
       onSaved();
     } catch (err) { setError((err as Error).message); }
     finally { setSaving(false); }
   }
 
-  return <Dialog title="Log a check-in" onClose={() => { if (!saving) onClose(); }}>
-    <p className="checkin-dialog-intro">Group: <strong>{group.name}</strong></p>
-    <form onSubmit={submit}>
-      <label>Goal<select id="checkin-goal" name="goalId" value={goalId} onChange={(e) => setGoalId(e.target.value)}>
+  const form = <form className={quick ? 'quick-checkin' : undefined} aria-label={quick ? 'Quick check-in' : undefined} onSubmit={submit}>
+      {!quick && <><label>Goal<select id="checkin-goal" name="goalId" value={goalId} onChange={(e) => setGoalId(e.target.value)}>
         <option value="">General group check-in</option>
         {goals.map((item) => <option key={item.id} value={item.id}>{item.title} · {item.year}</option>)}
       </select></label>
-      <label>Title<input id="checkin-title" name="title" value={title} required maxLength={160} onChange={(e) => { setTitle(e.target.value); setError(''); }} /></label>
-      <label>Caption <span className="optional">(optional)</span><textarea id="checkin-caption" name="notes" value={notes} rows={2} maxLength={2000} onChange={(e) => setNotes(e.target.value)} /></label>
+      <label>Title<input id="checkin-title" name="title" value={title} required maxLength={160} onChange={(e) => { setTitle(e.target.value); setError(''); }} /></label></>}
+      {goalId && <label>Effort (minutes) <span className="optional">(optional)</span><input name="effortMinutes" type="number" inputMode="numeric" min={1} max={1440} step={1} value={minutes} onChange={(e) => setMinutes(e.target.value)} /></label>}
+      <label>{quick ? 'Note' : 'Caption'} <span className="optional">(optional)</span><textarea id="checkin-caption" name="notes" value={notes} rows={2} maxLength={2000} onChange={(e) => setNotes(e.target.value)} /></label>
       <div>
         <label htmlFor="checkin-photo">Photo proof <span className="optional">(optional)</span></label>
         <label className="checkin-upload"><ImagePlus size={19} /><span>{file ? 'Choose a different photo' : 'Choose a photo'}</span>
@@ -63,9 +66,12 @@ export function CheckinForm({ group, active, goals, goal, mutate, onClose, onSav
         <span id="photo-help" className="field-hint">JPG, PNG, GIF, or WebP, up to {photoLimitMB} MB.</span>
         {preview && <div className="checkin-preview"><img src={preview} alt="Check-in photo preview" onError={() => { setPhotoError('This photo could not be opened. Try a different one.'); setFile(undefined); if (input.current) input.current.value = ''; }} /><button type="button" className="icon-button" aria-label="Remove photo" onClick={() => { selectPhoto(); if (input.current) input.current.value = ''; }}><X size={18} /></button></div>}
       </div>
-      {(error || photoError) && <p className="error" role="alert">{error || photoError}</p>}
+      {(error || uploadError) && <p className="error" role="alert">{error || uploadError}</p>}
       <div className="dialog-actions"><button className="button outline" type="button" disabled={saving} onClick={onClose}>Cancel</button><button className="button primary" disabled={saving}><Send size={16} /> {saving ? 'Posting…' : 'Post check-in'}</button></div>
-    </form>
+    </form>;
+  return quick ? form : <Dialog title="Log a check-in" onClose={() => { if (!saving) onClose(); }}>
+    <p className="checkin-dialog-intro">Group: <strong>{group.name}</strong></p>
+    {form}
   </Dialog>;
 }
 
@@ -84,6 +90,57 @@ export function ActivitySummary({ checkins }: { checkins: Checkin[] }) {
     <span><Flame size={15} /> {streak ? `${streak}-day streak` : 'No active streak'}</span>
     <span><Activity size={15} /> {checkins.length} {checkins.length === 1 ? 'check-in' : 'check-ins'}</span>
   </div>;
+}
+
+const checkinDate = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
+
+export function GoalCheckins({ goals, groups, checkins, active, mutate, onSaved, onSignIn, onGoals }: {
+  goals: Goal[]; groups: Group[]; checkins: Checkin[]; active: string; mutate: Mutation;
+  onSaved: () => void; onSignIn: () => void; onGoals: () => void;
+}) {
+  const [filter, setFilter] = useState('');
+  const [open, setOpen] = useState('');
+  const selected = groups.some(({ id }) => id === filter) ? filter : '';
+  const visible = goals.filter((goal) => !selected || goal.groupId === selected);
+  const stats = goalEffort(visible, checkins.filter((entry) => !selected || entry.groupId === selected));
+  return <section className="effort-page" aria-labelledby="effort-title">
+    <header className="hero"><h1 id="effort-title">Check-in</h1></header>
+    {active ? <>
+      <dl className="effort-summary">
+        <div><dt>Check-ins</dt><dd>{stats.count}</dd></div>
+        <div><dt>Day streak</dt><dd>{stats.streak}</dd></div>
+        <div><dt>Goals · last 7 days</dt><dd>{stats.goalsThisWeek}</dd></div>
+        <div><dt>Goals · last 30 days</dt><dd>{stats.goalsThisMonth}</dd></div>
+      </dl>
+      {groups.length > 0 && <div className="effort-filters" role="group" aria-label="Filter goals by group">
+        {[{ id: '', name: 'All groups' }, ...groups].map(({ id, name }) => <button key={id} className={`button ${selected === id ? 'primary' : 'outline'}`} aria-pressed={selected === id} onClick={() => { if (selected !== id) { setFilter(id); setOpen(''); } }}>{name}</button>)}
+      </div>}
+      {visible.length ? <div className="effort-grid">{visible.map((goal) => {
+        const group = groups.find(({ id }) => id === goal.groupId);
+        const effort = stats.byGoal.get(goal.id);
+        if (!group || !effort) return null;
+        const share = Math.round(effort.share * 100);
+        const shareLabel = stats.totalEffort ? 'of logged time' : 'of goal check-ins';
+        return <article className="effort-card notebook" key={goal.id}>
+          <div className="effort-tags"><span className="feed-group-pill">{group.name} · {goal.year}</span><span>{statuses[goal.status]}</span></div>
+          <h2>{goal.title}</h2>
+          <div className="effort-total"><strong>{effort.effortMinutes} min</strong><span>{share}% {shareLabel}</span></div>
+          <progress max={100} value={share} aria-label={`${goal.title}: share ${shareLabel}`} />
+          <div className="effort-detail">
+            <span>{effort.count} {effort.count === 1 ? 'check-in' : 'check-ins'}</span>
+            <span>{effort.activeDays} active {effort.activeDays === 1 ? 'day' : 'days'}</span>
+            <span><Flame size={14} /> {effort.streak}-day streak</span>
+            {effort.lastCheckin ? <span>Last: <time dateTime={effort.lastCheckin}>{checkinDate.format(new Date(effort.lastCheckin))}</time></span> : <span>No check-ins yet</span>}
+          </div>
+          <button type="button" className="button outline effort-open" aria-expanded={open === goal.id} onClick={() => setOpen(open === goal.id ? '' : goal.id)}><Plus size={16} /> Check in</button>
+          {open === goal.id && <CheckinForm quick group={group} goal={goal} active={active} mutate={mutate} onClose={() => setOpen('')} onSaved={() => {
+            setOpen((current) => current === goal.id ? '' : current);
+            onSaved();
+          }} />}
+        </article>;
+      })}</div> : <div className="empty"><h2>No goals here yet</h2><button className="button outline" onClick={onGoals}>Go to My Goals</button></div>}
+    </> : <div className="empty"><h2>Sign in to track your goals</h2><button className="button primary" onClick={onSignIn}>Sign in</button></div>}
+  </section>;
 }
 
 type SocialOptions = {
@@ -179,6 +236,7 @@ function CheckinCard({ item, member, members, goal, own, canPost, pending, error
     </div>}
     {goal && <span className="checkin-goal-chip"><Target size={13} /> {goal.title}</span>}
     <h3>{item.title}</h3>
+    {item.effortMinutes !== undefined && <span className="checkin-goal-chip"><Activity size={13} /> {item.effortMinutes} min</span>}
     {item.notes && <p className="goal-notes">{item.notes}</p>}
     {photo && <img className="feed-photo" src={photo} loading="lazy" alt={`Photo shared for ${item.title}`} />}
     <div className="feed-actions">

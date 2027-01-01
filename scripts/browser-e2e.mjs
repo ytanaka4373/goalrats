@@ -278,6 +278,36 @@ try {
   await observe(named(group, 'h1'));
   console.log('Goal import: selected goal and photo on creation, remaining goal into existing group, no duplicates');
 
+  await click(named('Check-in', '.nav-rail button'));
+  await observe(`new URLSearchParams(location.search).get('view') === 'checkin' && ${named('Check-in', 'h1')}`);
+  await send('Page.reload', { ignoreCache: true });
+  await observe(named('Check-in', '.nav-rail [aria-current="page"]'));
+  await click(named('Chrome Goal Crew', '.effort-filters button'));
+  await observe(`document.querySelectorAll('.effort-card').length === 2 && ${q('.effort-filters [aria-pressed=true]')}.textContent === 'Chrome Goal Crew'`);
+  const effortCard = '.effort-card:has(h2)';
+  await click(q(`${effortCard} .effort-open`));
+  await fill('form.quick-checkin input[name=effortMinutes]', '25');
+  await fill('form.quick-checkin textarea', 'Ran before breakfast');
+  const quickRoot = (await send('DOM.getDocument')).root;
+  const quickPhoto = await send('DOM.querySelector', { nodeId: quickRoot.nodeId, selector: 'form.quick-checkin input[type=file]' });
+  await send('DOM.setFileInputFiles', { nodeId: quickPhoto.nodeId, files: [photo] });
+  await observe(`${q('.quick-checkin img')}?.naturalWidth > 0`);
+  if (mobile) await evaluate(`${q('.quick-checkin')}.scrollIntoView({ block: 'center', behavior: 'instant' })`);
+  await capture('quick-checkin-composer');
+  await click(named('Post check-in', '.quick-checkin button'));
+  await observe(`!${q('.quick-checkin')} && ${q(effortCard)}?.textContent.includes('25 min') && ${q(effortCard)}?.textContent.includes('1-day streak')`);
+  await click(q(`${effortCard} .effort-open`));
+  await click(named('Post check-in', '.quick-checkin button'));
+  await observe(`!${q('.quick-checkin')} && ${q(effortCard)}?.textContent.includes('2 check-ins') && ${q(effortCard)}?.textContent.includes('25 min')`);
+  await evaluate('window.scrollTo(0, 0)');
+  await capture('goal-effort-summary');
+  await click(named('Chrome Goal Crew', '.nav-rail button'));
+  await click(named('Check-ins', '.group-tabs a'));
+  await observe(`[...document.querySelectorAll('.feed-card')].some(card => card.textContent.includes('Ran before breakfast') && card.textContent.includes('25 min') && card.querySelector('.feed-photo')?.naturalWidth > 0)`);
+  await click(named(group, '.nav-rail button'));
+  await observe(named(group, 'h1'));
+  console.log('Check-in tab: URL reload, group filters, quick posts with and without details, cumulative effort, streak and group feed');
+
   await click(named('Start Year-End Walkthrough'));
   await click(named('Begin Walkthrough'));
   await click(named('Exit', '.walkthrough button'));
@@ -296,7 +326,7 @@ try {
   const csv = await until(async () => (await readdir(destination)).find((item) => item.startsWith('goalrats-metrics-') && item.endsWith('.csv')), 'metrics CSV');
   const exported = await readFile(resolve(destination, csv), 'utf8');
   for (const label of ['Annual Recap opens', 'Story PNG downloads', 'Post PNG downloads', 'Open in Canva clicks', 'Year-End Walkthrough starts', 'Photo check-ins posted']) {
-    assert.ok(exported.includes(`"Feature events","${label}","1"`), label);
+    assert.ok(exported.includes(`"Feature events","${label}","${label === 'Photo check-ins posted' ? 2 : 1}"`), label);
   }
   assert.ok(exported.includes('"Chrome Goal Crew"'));
   await click(named('Reset analytics', '.metrics button'));

@@ -1,7 +1,7 @@
 import { StrictMode, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Activity, BarChart3, BookOpen, CalendarDays, Camera, Check, ChevronDown, Circle, Clock3, Compass, Ellipsis, Flag, Newspaper, NotebookPen, Plus, Settings2, Share2, Sparkles, Target, Trophy, Users, X } from 'lucide-react';
-import { ActivitySummary, CheckinFeed, CheckinForm, Leaderboard } from './activity';
+import { ActivitySummary, CheckinFeed, CheckinForm, GoalCheckins, Leaderboard } from './activity';
 import { activeStreak } from './activity-stats.mjs';
 import { AdminMetrics } from './admin';
 import { authRequest, ProfileDialog, SignInDialog, type Auth } from './auth';
@@ -48,6 +48,7 @@ function App() {
   const active = auth?.user?.id ?? (auth?.previewAllowed === false ? '' : view.active);
   const state = snapshot?.active === active ? snapshot.state : undefined;
   const isFeed = location === 'feed';
+  const isCheckin = location === 'checkin';
   const isAdminView = location === 'admin';
   const canAdmin = auth?.isAdmin && (Boolean(auth.user) || authActor === view.active);
   const activeRef = useRef(active);
@@ -198,7 +199,8 @@ function App() {
     setSnapshot(undefined);
     setAuth(next);
     setAuthActor(view.active);
-    setView({ ...view, location: 'home', year: yearFor('home'), tab: 'goals' });
+    const nextLocation = isCheckin ? 'checkin' : 'home';
+    setView({ ...view, location: nextLocation, year: yearFor(nextLocation), tab: 'goals' });
     setModal(undefined);
     setSignInOpen(false);
     setWalk(false);
@@ -219,7 +221,7 @@ function App() {
   if (!state || !auth) return <main className="loading"><NotebookPen size={40} /><h1>GoalRats</h1><p>{loadingError || 'Loading…'}</p>{loadingError && <button className="button primary" onClick={() => setReload(reload + 1)}>Try again</button>}</main>;
   const current = state.members.find((member) => member.id === active) ?? state.members[0];
   const group = state.groups.find((item) => item.id === location);
-  const unavailable = !group && !isFeed && !isAdminView && location !== 'home';
+  const unavailable = !group && !isFeed && !isCheckin && !isAdminView && location !== 'home';
   const joined = Boolean(group?.memberIds.includes(active));
   const groupRolesEnforced = !auth.previewAllowed || Boolean(group?.accountOwned);
   const managesGroup = joined && (!groupRolesEnforced || group?.memberIds[0] === active);
@@ -287,6 +289,7 @@ function App() {
         <nav aria-label="Notebook navigation">
           <div className="nav-rail" ref={nav}>
           <button className={`nav-item ${location === 'home' ? 'active' : ''}`} aria-current={location === 'home' ? 'page' : undefined} onClick={() => navigate('home')}><NotebookPen size={18} /> My Goals</button>
+          <button className={`nav-item ${isCheckin ? 'active' : ''}`} aria-current={isCheckin ? 'page' : undefined} onClick={() => navigate('checkin')}><Activity size={18} /> Check-in</button>
           <button className={`nav-item ${isFeed ? 'active' : ''}`} aria-current={isFeed ? 'page' : undefined} onClick={() => navigate('feed')}><Newspaper size={18} /> Social Feed</button>
           {canAdmin && <button className={`nav-item ${isAdminView ? 'active' : ''}`} aria-current={isAdminView ? 'page' : undefined} onClick={() => navigate('admin')}><BarChart3 size={18} /> Admin</button>}
           {myGroups.length > 0 && <div className="nav-label group-label">Your groups</div>}
@@ -300,7 +303,7 @@ function App() {
           {isFeed && <strong className="feed-crumb">Social Feed</strong>}
           <div className="account-controls">{auth.user
             ? <><button className="account-pill" aria-label="Edit profile photo" title={auth.user.name} onClick={() => setModal({ kind: 'profile' })}><Avatar member={current} /><strong>{auth.user.name}</strong>{auth.user.preview && <small>Preview</small>}</button><button className="button outline" disabled={signingOut} onClick={() => void signOut()}>Sign out</button></>
-            : <>{auth.previewAllowed && <><label className="switcher"><span>Acting as</span><Avatar member={current} /><strong>{current.name}</strong><ChevronDown size={14} /><select id="acting-as" name="as" aria-label="Acting as" value={active} onChange={(e) => navigate(isFeed ? 'feed' : 'home', e.target.value)}>{state.members.filter((member) => !member.signedInOnly).map((member) => <option key={member.id} value={member.id}>{member.name}</option>)}</select></label><button className="icon-button" aria-label="Edit profile photo" onClick={() => setModal({ kind: 'profile' })}><Camera size={17} /></button></>}<button className="button outline" onClick={() => { setAuthError(''); setSignInOpen(true); }}>Sign in</button></>}
+            : <>{auth.previewAllowed && <><label className="switcher"><span>Acting as</span><Avatar member={current} /><strong>{current.name}</strong><ChevronDown size={14} /><select id="acting-as" name="as" aria-label="Acting as" value={active} onChange={(e) => navigate(isFeed || isCheckin ? location : 'home', e.target.value)}>{state.members.filter((member) => !member.signedInOnly).map((member) => <option key={member.id} value={member.id}>{member.name}</option>)}</select></label><button className="icon-button" aria-label="Edit profile photo" onClick={() => setModal({ kind: 'profile' })}><Camera size={17} /></button></>}<button className="button outline" onClick={() => { setAuthError(''); setSignInOpen(true); }}>Sign in</button></>}
           </div>
         </header>
         <div className="page">
@@ -308,6 +311,8 @@ function App() {
           {authError && <p role="alert" className="error">{authError}</p>}
           {unavailable ? <div className="empty"><BookOpen size={28} /><h1>Group unavailable</h1><button className="button outline" onClick={() => navigate('feed')}>Browse Social Feed</button></div>
           : isAdminView ? <AdminMetrics key={active} active={active} />
+          : isCheckin ? <GoalCheckins key={active} goals={myGoals} groups={myGroups} checkins={myCheckins.filter((entry) => myGroupsById.has(entry.groupId))}
+            active={active} mutate={mutate} onSaved={() => setToast({ text: 'Check-in posted.' })} onSignIn={() => setSignInOpen(true)} onGoals={() => navigate('home')} />
           : isFeed ? <>
             <div className="feed-composer">
               <button className="button primary" disabled={!myGroups.length} onClick={() => setModal({ kind: 'pick-group' })}><Plus size={18} /> Log Check-in</button>

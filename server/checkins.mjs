@@ -39,16 +39,20 @@ export function savePhoto(storage, image, id = randomUUID()) {
 export function mountCheckins(app, { storage, getState, commit, reject, clean, clock, emptyReactions, canView, canParticipate }) {
   app.post('/api/checkins', (req, res) => {
     const state = getState();
-    const { groupId, goalId, title, notes, photo } = req.body ?? {};
+    const { groupId, goalId, title, notes, photo, effortMinutes } = req.body ?? {};
     const authorId = res.locals.actor;
     if (req.body?.authorId && req.body.authorId !== authorId) return reject(res, 'Use your active member to post.', 403);
     if (!canParticipate(state.groups.find((group) => group.id === groupId), authorId)) return reject(res, 'Choose a group you belong to.');
     if (!clean(title) || clean(title).length > 160 || clean(notes).length > 2000) return reject(res, 'Enter a title up to 160 characters and a caption up to 2,000 characters.');
     if (goalId && !state.goals.some((goal) => goal.id === goalId && goal.groupId === groupId && goal.authorId === authorId)) return reject(res, 'Choose one of your goals in this group.');
+    if (effortMinutes !== undefined && (!goalId || !Number.isInteger(effortMinutes) || effortMinutes < 1 || effortMinutes > 1440)) {
+      return reject(res, 'Choose a goal and enter 1 to 1,440 effort minutes.');
+    }
     const image = photo == null ? null : decodePhoto(photo);
     if (photo != null && !image) return reject(res, photoError());
     const id = randomUUID();
     const checkin = { id, groupId, authorId, title: clean(title), notes: clean(notes), ...(goalId ? { goalId } : {}),
+      ...(effortMinutes !== undefined ? { effortMinutes } : {}),
       createdAt: clock(), reactions: emptyReactions(), comments: [] };
     if (image) checkin.photoUrl = savePhoto(storage, image, id);
     try { commit({ ...state, checkins: [...state.checkins, checkin] }, res, image && 'photoCheckins'); }

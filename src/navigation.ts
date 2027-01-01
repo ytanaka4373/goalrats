@@ -3,6 +3,7 @@ export type View = { location: string; active: string; year: number; tab: GroupT
 const defaults: View = { location: 'home', active: 'yuki', year: 2026, tab: 'goals' };
 const key = 'wishbook:view';
 const yearKey = (location: string) => `wishbook:year:${location}`;
+const standaloneViews = ['feed', 'checkin', 'admin'];
 
 function read(key: string) {
   try { return window.localStorage.getItem(key); } catch { return null; }
@@ -27,19 +28,19 @@ export function readView(): View {
   const explicit = ['view', 'group', 'as', 'year', 'tab'].some((part) => query.has(part));
   const source = explicit ? query : new URLSearchParams(read(key) ?? '');
   const mode = source.get('view');
-  const location = mode === 'feed' || mode === 'admin' ? mode : source.get('group') || defaults.location;
+  const location = mode && standaloneViews.includes(mode) ? mode : source.get('group') || defaults.location;
   const tab = source.get('tab');
   return { location, active: source.get('as') || defaults.active, year: parseYear(source.get('year'), location) ?? (location === 'home' ? 0 : defaults.year),
-    tab: !['home', 'feed', 'admin'].includes(location) && (tab === 'checkins' || tab === 'leaderboard') ? tab : 'goals' };
+    tab: location !== 'home' && !standaloneViews.includes(location) && (tab === 'checkins' || tab === 'leaderboard') ? tab : 'goals' };
 }
 
 function viewParams(view: View) {
   const saved = new URLSearchParams();
-  if (view.location === 'feed' || view.location === 'admin') saved.set('view', view.location);
+  if (standaloneViews.includes(view.location)) saved.set('view', view.location);
   else saved.set('group', view.location);
   saved.set('as', view.active);
   saved.set('year', view.year === 0 ? 'all' : String(view.year));
-  if (!['home', 'feed', 'admin'].includes(view.location)) saved.set('tab', view.tab);
+  if (view.location !== 'home' && !standaloneViews.includes(view.location)) saved.set('tab', view.tab);
   return saved;
 }
 

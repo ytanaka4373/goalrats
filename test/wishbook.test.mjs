@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { createApp } from '../server/index.mjs';
 import { seed } from '../server/seed.mjs';
-import { activeStreak, rankMembers } from '../src/activity-stats.mjs';
+import { activeStreak, goalEffort, rankMembers } from '../src/activity-stats.mjs';
 import { goalTitleLength, hasMeasurableTarget } from '../src/goal-title.mjs';
 import { parseQuickList, quickListEntries, quickListOverflow } from '../src/quick-list.mjs';
 import { cardPages, goalSheetSection, recapSections } from '../src/recap-data.mjs';
@@ -677,6 +677,22 @@ test('Check-ins persist with optional photos and goal links; cheers, comments, a
   assert.equal(general.checkins.at(-1).notes, '');
 });
 
+test('Goal check-ins persist optional effort minutes and reject invalid or unlinked amounts', async (t) => {
+  const { call, file } = await setup(t);
+  const input = { groupId: 'runners', goalId: 'seed-2', title: 'Timed run' };
+  for (const effortMinutes of [null, '25', 0, -1, 1.5, 1441]) {
+    assert.equal((await call('/checkins', 'POST', { ...input, effortMinutes }))[0], 400);
+  }
+  assert.equal((await call('/checkins', 'POST', { ...input, goalId: '', effortMinutes: 25 }))[0], 400);
+  const [status, state] = await call('/checkins', 'POST', { ...input, effortMinutes: 25 });
+  assert.equal(status, 200);
+  assert.equal(state.checkins.at(-1).effortMinutes, 25);
+  assert.equal(JSON.parse(await readFile(file, 'utf8')).checkins.at(-1).effortMinutes, 25);
+  const [legacyStatus, legacy] = await call('/checkins', 'POST', input);
+  assert.equal(legacyStatus, 200);
+  assert.equal(legacy.checkins.at(-1).effortMinutes, undefined);
+});
+
 test('Removing a group or member clears their group check-ins, comments and photos only', async (t) => {
   const { call, url } = await setup(t);
   const [, posted] = await call('/checkins', 'POST', { authorId: 'yuki', groupId: 'college', title: 'A photo', photo: 'data:image/png;base64,' + png });
@@ -700,4 +716,23 @@ test('Streaks count distinct UTC days through today or yesterday; leaderboard ra
   assert.deepEqual(scores.map(({ member, checkins, streak, achieved, score }) => [member.id, checkins, streak, achieved, score]), [
     ['c', 0, 0, 1, 25], ['b', 2, 2, 0, 20], ['a', 2, 1, 0, 20],
   ]);
+});
+
+test('Goal effort sums logged minutes, distinct days and streaks; legacy logs still count toward effort activity', () => {
+  const now = Date.parse('2026-03-02T02:00:00Z');
+  const goals = ['a', 'b', 'c', 'empty'].map((id) => ({ id, groupId: 'crew' }));
+  const entry = (goalId, createdAt, effortMinutes, groupId = 'crew') => ({ goalId, createdAt, effortMinutes, groupId });
+  const entries = [
+    entry('a', '2026-03-02T01:20:00Z', 15), entry('a', '2026-03-01T01:00:00Z'),
+    entry('b', '2026-02-22T15:00:00Z', 10), entry('a', '2026-03-02T01:00:00Z', 15),
+    entry('c', '2026-01-31T15:00:00Z'), entry(undefined, '2026-02-28T01:00:00Z'),
+    entry('deleted', '2026-02-20T20:00:00Z', 99), entry('a', '2026-02-28T01:00:00Z', 99, 'other'),
+  ];
+  const { byGoal, ...summary } = goalEffort(goals, entries, now);
+  assert.deepEqual(summary, { count: 8, streak: 3, totalEffort: 40, goalsThisWeek: 1, goalsThisMonth: 2 });
+  assert.deepEqual(byGoal.get('a'), { effortMinutes: 30, count: 3, activeDays: 2, streak: 2, share: 0.75, lastCheckin: '2026-03-02T01:20:00Z' });
+  assert.deepEqual(byGoal.get('empty'), { effortMinutes: 0, count: 0, activeDays: 0, streak: 0, share: 0, lastCheckin: undefined });
+  const legacy = goalEffort(goals, entries.map(({ effortMinutes, ...item }) => item), now);
+  assert.equal(legacy.byGoal.get('a').share, 3 / 5);
+  assert.equal(goalEffort([], [], now).byGoal.size, 0);
 });
