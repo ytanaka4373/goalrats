@@ -4,7 +4,7 @@ GoalRats lets friends set goals, share check-ins, and review the year together i
 
 ## Run locally
 
-Use Node.js 20.19+ or 22.12+ and npm.
+Use Node.js 24 and npm.
 
 ```sh
 npm ci
@@ -12,7 +12,7 @@ npm run build
 npm start
 ```
 
-Open http://localhost:3000. The Express server serves both the frontend and API on `PORT` (default: `3000`). On first start it seeds `data/wishbook.json` with fictional groups and goals. Keep that directory on persistent storage if you need changes to survive a server replacement.
+Open http://localhost:3000. The Express server serves both the frontend and API on `PORT` (default: `3000`). Fresh local instances seed `data/wishbook.sqlite` with fictional groups and goals; an existing `data/wishbook.json` continues to work without conversion. Set `DATA_DIR` to move local storage or `WISHBOOK_DATA_FILE` to choose a specific SQLite or legacy JSON file.
 
 - **My Goals** shows your goals across your groups. Filter by group or year, or choose **All goals** to see shared goals once. Goals with the same normalized title and year sync title, category, and status for the same author. Notes, check-ins, reactions, and deletions stay in their original groups.
 - Select one or more groups in **Add Goal**. **Quick List** saves a batch of goals with the same year and category to those groups. Paste one goal per line; bullets and numbering are optional.
@@ -20,7 +20,7 @@ Open http://localhost:3000. The Express server serves both the frontend and API 
 - Open **Check-ins** in a group to post a small win with an optional photo, cheer, or comment. **Leaderboard** counts 10 points per check-in, 25 per achieved goal, and uses your active UTC-day streak to break ties.
 - Open **Social Feed** to browse check-ins across your groups and public groups. Use **Discover Public Groups** to preview or join a group. Join before posting check-ins, cheers, or comments there.
 - Choose **Public** or **Private** when creating a group or in **Manage group**. In the acting-as view, public groups can be read and joined by any demo member; private groups are only shown to their members. Legacy groups without a visibility setting stay private.
-- Photos (JPG, PNG, GIF, or WebP up to 5 MB) are stored separately in `data/uploads/`. The first startup on an older data file adds example check-ins for its existing demo groups without replacing goals.
+- Photos (JPG, PNG, GIF, or WebP up to 5 MB locally, or 3 MB on Vercel) live beside local data in `uploads/` or in Postgres when configured. The first startup on an older data file adds example check-ins for its existing demo groups without replacing goals.
 
 ## Sign in
 
@@ -34,7 +34,7 @@ To add a profile photo, select the account pill or camera button. Add or remove 
 
 Use **Share Card** in My Goals or a group to download a goal sheet. Open **Annual Recap** from a group or the walkthrough recap to export any of the five retrospective sections. Both support 1080 × 1920 Instagram Stories and 1080 × 1080 Posts. **Open in Canva** opens the corresponding Canva format in a new tab; upload the downloaded PNG there to customize it. Opening Canva does not send your goals or memories to Canva.
 
-Run `npm test` for the Quick List parser and server tests. The build also runs `npm run typecheck`.
+Run `npm test` for the Quick List parser and server tests. Set `GOALRATS_TEST_DATABASE_URL` to a **disposable Postgres database** to include the multi-instance persistence test; it leaves test records behind. The build also runs `npm run typecheck`.
 
 After building, run `node scripts/browser-e2e.mjs` with Chrome installed to verify the email sign-in and core GoalRats flows. Add `--mobile` for a mobile viewport. The suite starts an isolated server with fresh data on port 3010 (override with `E2E_PORT`) and saves screenshots and recap downloads under `data/browser-e2e/`.
 
@@ -42,13 +42,14 @@ After building, run `node scripts/browser-e2e.mjs` with Chrome installed to veri
 
 **Admin Metrics** is available to the verified `yuki.tnak@gmail.com` account and any additional verified accounts listed in `ADMIN_EMAILS` (comma-separated). On an isolated instance with `ALLOW_PREVIEW_AUTH=true`, you can also open it while acting as Yuki. Do not use preview on the public deployment. Active users and groups are counted from goal creation, check-ins, and comments in UTC. Recent sign-ups and feature usage counts start when metrics tracking is deployed; existing content is included in current totals. Share and recap button usage is recorded for signed-in users and preview members.
 
-1. Start with a **new persistent volume** and keep `NODE_ENV=production` and `ALLOW_PREVIEW_AUTH=false`. The server stores JSON, signing state, and uploads beneath `DATA_DIR` (Docker default: `/data`). Back up all three together. Run **one instance**; the JSON store and in-memory limits are not designed for simultaneous writers.
+1. Keep `NODE_ENV=production` and `ALLOW_PREVIEW_AUTH=false`. For local storage use a **new persistent volume** at `DATA_DIR` (Docker default: `/data`), back up SQLite (or legacy JSON and its `.auth` file) together with `uploads/`, and run one instance. For Postgres set `POSTGRES_URL` (preferred) or `DATABASE_URL` to a pooled connection string; the app creates its two tables on startup. This starts a fresh notebook and does not import local files.
 2. Set `APP_BASE_URL` to the exact public HTTPS origin, and configure Resend in the platform's environment settings. See [`.env.example`](.env.example) for names. Require HTTPS at the ingress. Set `TRUST_PROXY_HOPS` to the verified proxy depth **only** when the trusted ingress controls forwarded headers and the app cannot be reached by a shorter route. Use `0` for direct connections.
-3. Set a random `SESSION_SECRET` (generate with `openssl rand -hex 32`), or keep the signing key generated automatically in the private `.auth` file. Changing only `SESSION_SECRET` signs existing sessions out without changing the account IDs. Do not delete the persistent `.auth` file; it also contains the key that identifies existing accounts.
+3. Set a random `SESSION_SECRET` (generate with `openssl rand -hex 32`), or use the signing key generated automatically in the private auth store. Changing only `SESSION_SECRET` signs existing sessions out without changing account IDs. Keep the auth store; its key identifies existing accounts.
 4. Deploy with one of the options below and share its HTTPS URL. Friends sign in, find a public group in **Social Feed → Discover Public Groups**, and join. Public groups (including their goals, photos, and check-ins) can be browsed without sign-in. For privacy, start with a public group without sensitive content, let friends join, and make it private before uploading personal material. Private groups can only be read by members; the owner can also add signed-in friends already visible to them through another group.
 
 | Hosting | Setup |
 | --- | --- |
+| Vercel | Import the GitHub repository as a Vite project and use Node.js 24. In **Storage → Create Database**, add Neon Postgres and connect it to the project’s Production environment; confirm it supplies `POSTGRES_URL` or `DATABASE_URL`. Set `APP_BASE_URL` and both Resend variables, then deploy from `main`. Vercel serves `dist/` and routes API/media to one Node function. That function returns `503` without Postgres instead of using ephemeral disk. |
 | Docker | `docker build -t goalrats .`, then `docker run --rm -p 8080:8080 --env-file .env -v goalrats-data:/data goalrats` (for local use set `APP_BASE_URL=http://localhost:8080`). On an existing or bind-mounted volume, ensure UID/GID `1000:1000` can write to `/data`. |
 | Render | Create a Blueprint from `render.yaml`, which provisions the disk. Supply `APP_BASE_URL` and add provider secrets in the service settings. |
 | Fly.io | Set a unique app name and region in `fly.toml`, create one `goalrats_data` volume in that region, set the environment secrets, then deploy with `fly deploy --ha=false`. |

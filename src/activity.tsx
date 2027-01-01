@@ -3,7 +3,7 @@ import { Activity, Check, ChevronDown, Flame, ImagePlus, Medal, MessageCircle, P
 import { activeStreak, rankMembers } from './activity-stats.mjs';
 import { Avatar, Dialog, Reactions, VisibilityBadge } from './components';
 import { type Checkin, type Goal, type Group, type Member, type Mutation } from './model';
-import { maxPhoto, photoData, photoTypes, usePhotoUrl } from './photos';
+import { maxPhoto, photoData, photoError, photoLimitMB, photoTypes, usePhotoUrl } from './photos';
 
 export function CheckinForm({ group, active, goals, goal, mutate, onClose, onSaved }: {
   group: Group; active: string; goals: Goal[]; goal?: Goal; mutate: Mutation; onClose: () => void; onSaved: () => void;
@@ -27,7 +27,7 @@ export function CheckinForm({ group, active, goals, goal, mutate, onClose, onSav
   function selectPhoto(next?: File) {
     setPhotoError('');
     if (next && (!photoTypes.includes(next.type) || !next.size || next.size > maxPhoto)) {
-      setPhotoError('Choose a JPG, PNG, GIF, or WebP photo up to 5 MB.');
+      setPhotoError(photoError);
       if (input.current) input.current.value = '';
       setFile(undefined);
     } else setFile(next);
@@ -60,7 +60,7 @@ export function CheckinForm({ group, active, goals, goal, mutate, onClose, onSav
         <label className="checkin-upload"><ImagePlus size={19} /><span>{file ? 'Choose a different photo' : 'Choose a photo'}</span>
           <input ref={input} id="checkin-photo" name="photo" type="file" accept="image/*" aria-describedby="photo-help" onChange={(e) => selectPhoto(e.target.files?.[0])} />
         </label>
-        <span id="photo-help" className="field-hint">JPG, PNG, GIF, or WebP, up to 5 MB.</span>
+        <span id="photo-help" className="field-hint">JPG, PNG, GIF, or WebP, up to {photoLimitMB} MB.</span>
         {preview && <div className="checkin-preview"><img src={preview} alt="Check-in photo preview" onError={() => { setPhotoError('This photo could not be opened. Try a different one.'); setFile(undefined); if (input.current) input.current.value = ''; }} /><button type="button" className="icon-button" aria-label="Remove photo" onClick={() => { selectPhoto(); if (input.current) input.current.value = ''; }}><X size={18} /></button></div>}
       </div>
       {(error || photoError) && <p className="error" role="alert">{error || photoError}</p>}

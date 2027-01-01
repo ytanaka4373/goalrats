@@ -1,6 +1,6 @@
 # GoalRats defensive security assessment
 
-Scope: Express routing and JSON persistence; email OTP; sessions and CSRF; groups, goals, check-ins and media; React rendering, browser headers and deployment configuration.
+Scope: Express routing and storage; email OTP; sessions and CSRF; groups, goals, check-ins and media; React rendering, browser headers and deployment configuration.
 
 | Severity | Finding and remediation |
 | --- | --- |
@@ -13,6 +13,6 @@ Scope: Express routing and JSON persistence; email OTP; sessions and CSRF; group
 | Medium | Upload access was state-scoped but the file-serving route did not enforce a generated filename and regular file. The route now restricts names to generated UUID raster filenames, rejects non-regular files, retains no-store, nosniff and sandboxing, and checks membership for private media. Uploads retain a 5 MiB decoded cap and declared-format signature checks; SVG and unsupported formats are rejected. |
 | Low | Member responses were built by omitting selected internal fields. They now explicitly allowlist public fields. New state and upload files are owner-readable/writable only; no credentials or live data are included in the public source archive. |
 
-OTPs are generated with established Node crypto APIs, stored as HMAC digests, compared in constant time, and consumed on verification. No SQL layer exists. React escapes user text; the app does not insert account or group text as HTML. The npm audit reported zero known dependency advisories at the time of the check. Automated tests cover authorization, CSRF, headers, quotas, uploads, and preview disablement; the isolated Chrome suite covers app workflows under the CSP.
+OTPs are generated with established Node crypto APIs, stored as HMAC digests, compared in constant time, and consumed on verification. Postgres and SQLite use bound parameters for stored records. Postgres writes serialize across instances and commit state, auth changes, and uploaded photos together. React escapes user text; the app does not insert account or group text as HTML. The npm audit reported zero known dependency advisories at the time of the check. Automated tests cover authorization, CSRF, headers, quotas, uploads, and preview disablement; the isolated Chrome suite covers app workflows under the CSP.
 
 Operational boundaries: keep preview off on a public site, configure HTTPS and the correct trusted ingress, keep backups private, and enforce upstream request and storage quotas for a wider rollout. In-memory quotas reset on restart and are not distributed. Public posts and photos are intentionally public; the app does not sanitize metadata in uploaded photos or prevent recipients from saving shared material. Resend delivery was verified with mocked responses, not a live mailbox.

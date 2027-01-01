@@ -3,9 +3,11 @@ import { ImagePlus } from 'lucide-react';
 import { sessionHeaders } from './session';
 
 export const PhotoActor = createContext('');
-export const maxPhoto = 5 * 1024 * 1024;
+declare const __PHOTO_LIMIT_MB__: number;
+export const photoLimitMB = __PHOTO_LIMIT_MB__;
+export const maxPhoto = photoLimitMB * 1024 * 1024;
 export const photoTypes = ['image/jpeg', 'image/png', 'image/gif', 'image/webp'];
-const photoError = 'Choose a JPG, PNG, GIF, or WebP photo up to 5 MB.';
+export const photoError = `Choose a JPG, PNG, GIF, or WebP photo up to ${photoLimitMB} MB.`;
 
 export function photoData(file: File) {
   return new Promise<string>((resolve, reject) => {

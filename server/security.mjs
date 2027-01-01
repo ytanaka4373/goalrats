@@ -10,7 +10,7 @@ export const uploadRequest = (req) => (
 
 export function origin(req) {
   if (process.env.APP_BASE_URL) return new URL(process.env.APP_BASE_URL).origin;
-  return new URL(`${req.protocol}://${req.get('Host')}`).origin;
+  return new URL(`${process.env.VERCEL === '1' ? 'https' : req.protocol}://${req.get('Host')}`).origin;
 }
 
 function limiter(max, window) {
@@ -36,7 +36,7 @@ function limiter(max, window) {
 }
 
 export function mountSecurity(app) {
-  const hops = Number(process.env.TRUST_PROXY_HOPS || 0);
+  const hops = Number(process.env.TRUST_PROXY_HOPS || (process.env.VERCEL === '1' ? 1 : 0));
   if (!Number.isSafeInteger(hops) || hops < 0 || hops > 10) throw new Error('TRUST_PROXY_HOPS must be an integer from 0 to 10.');
   app.disable('x-powered-by');
   app.set('trust proxy', hops);

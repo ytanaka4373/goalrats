@@ -1,15 +1,16 @@
 import express from 'express';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { existsSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { demoCover, demoPortrait, migrateDiscovery, seed, withUnexpectedMoments } from './seed.mjs';
-import { decodePhoto, mountCheckins, mountUploads, removePhoto, savePhoto } from './checkins.mjs';
-import { mountAuth } from './auth.mjs';
+import { decodePhoto, mountCheckins, mountUploads, photoError, removePhoto, savePhoto } from './checkins.mjs';
+import { initializeAuth, mountAuth } from './auth.mjs';
 import { mountSecurity, publicMode, uploadRequest } from './security.mjs';
 import { goalTitleLength, MAX_GOAL_TITLE_LENGTH } from '../src/goal-title.mjs';
 import { goalCopies } from '../src/shared-goals.mjs';
 import { clientEvents, countEvent, metricsSnapshot } from './metrics.mjs';
+import { localStorage, postgresStorage } from './storage.mjs';
 
 const categories = ['Travel', 'Health', 'Career', 'Creative', 'Relationships', 'Money', 'Fun'];
 const statuses = ['not_started', 'in_progress', 'achieved', 'rolled_over'];
@@ -44,44 +45,63 @@ function photos(state) {
     ...state.members.map((member) => member.avatarUrl)].filter(Boolean));
 }
 
-export function createApp(file = process.env.WISHBOOK_DATA_FILE || (process.env.DATA_DIR
-  ? resolve(process.env.DATA_DIR, 'wishbook.json') : fileURLToPath(new URL('../data/wishbook.json', import.meta.url)))) {
+function localFile() {
+  if (process.env.WISHBOOK_DATA_FILE) return process.env.WISHBOOK_DATA_FILE;
+  const data = resolve(process.env.DATA_DIR || fileURLToPath(new URL('../data/', import.meta.url)));
+  const legacy = resolve(data, 'wishbook.json');
+  return existsSync(legacy) ? legacy : resolve(data, 'wishbook.sqlite');
+}
+
+function initialize(key, value) {
+  if (key === 'auth') return initializeAuth(value);
+  return value ? withUnexpectedMoments(migrateDiscovery(value)) : seed();
+}
+
+export async function createPersistentApp({ requirePostgres = false } = {}) {
+  const connectionString = process.env.POSTGRES_URL || process.env.DATABASE_URL;
+  if (connectionString) {
+    const storage = await postgresStorage(connectionString, initialize);
+    try { return createApp(undefined, storage); }
+    catch (error) { await storage.close(); throw error; }
+  }
+  if (requirePostgres) throw new Error('Set POSTGRES_URL or DATABASE_URL for Vercel.');
+  return createApp();
+}
+
+export function createApp(file, storage = localStorage(file ?? localFile())) {
   const app = express();
   mountSecurity(app);
-  const uploads = join(dirname(file), 'uploads');
-  const save = (state) => {
-    mkdirSync(dirname(file), { recursive: true });
-    writeFileSync(`${file}.tmp`, JSON.stringify(state, null, 2), { mode: 0o600 });
-    renameSync(`${file}.tmp`, file);
-  };
-  const existing = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : null;
-  let state = existing ? withUnexpectedMoments(migrateDiscovery(existing)) : seed();
-  if (state !== existing) save(state);
+  if (!storage.middleware) for (const key of ['state', 'auth']) {
+    const existing = storage.get(key);
+    const value = initialize(key, existing);
+    if (value !== existing) storage.set(key, value);
+  }
+  const getState = () => storage.get('state');
   const update = (next) => {
-    save(next);
+    const previous = getState();
+    storage.set('state', next);
     const kept = photos(next);
-    for (const url of photos(state)) if (!kept.has(url)) removePhoto(uploads, url);
-    state = next;
+    for (const url of photos(previous)) if (!kept.has(url)) removePhoto(storage, url);
   };
   const commit = (next, res, event) => {
-    update(event ? countEvent(next, event) : next);
+    const state = event ? countEvent(next, event) : next;
+    update(state);
     res.json(viewState(state, res.locals.actor));
   };
   const reject = (res, message, status = 400) => res.status(status).json({ error: message });
-  const groupFor = (id) => state.groups.find((group) => group.id === id);
+  const groupFor = (id) => getState().groups.find((group) => group.id === id);
   const persistPhoto = (image, saveWithUrl) => {
-    const url = image && savePhoto(uploads, image);
+    const url = image && savePhoto(storage, image);
     try { return saveWithUrl(url); }
-    catch (error) { removePhoto(uploads, url); throw error; }
+    catch (error) { removePhoto(storage, url); throw error; }
   };
-  const photoError = 'Choose a JPG, PNG, GIF, or WebP photo up to 5 MB.';
   const editGroup = (group, res) => {
     if (!canView(group, res.locals.actor)) { reject(res, 'Group not found.', 404); return false; }
     if (!canParticipate(group, res.locals.actor)) { reject(res, 'Join this group to make changes.', 403); return false; }
     return true;
   };
   const editGoal = (id, res) => {
-    const goal = state.goals.find((item) => item.id === id);
+    const goal = getState().goals.find((item) => item.id === id);
     const group = goal && groupFor(goal.groupId);
     if (!canView(group, res.locals.actor)) {
       reject(res, 'Goal not found.', 404);
@@ -102,11 +122,13 @@ export function createApp(file = process.env.WISHBOOK_DATA_FILE || (process.env.
   app.use('/api', (req, res, next) => {
     (uploadRequest({ method: req.method, path: '/api' + req.path }) ? uploadJson : json)(req, res, next);
   });
+  if (storage.middleware) app.use(['/api', '/uploads'], storage.middleware);
   const canAdmin = mountAuth(app, {
-    file,
-    lookup: (id) => state.members.find((member) => member.id === id && member.account),
-    previewAdmin: (id) => ['yuki', 'member-yuki'].includes(id) && state.members.some((member) => member.id === id && !member.account),
+    storage,
+    lookup: (id) => getState().members.find((member) => member.id === id && member.account),
+    previewAdmin: (id) => ['yuki', 'member-yuki'].includes(id) && getState().members.some((member) => member.id === id && !member.account),
     register: (account, name, image) => {
+      const state = getState();
       const existing = state.members.find((member) => member.account?.key === account.key);
       if (existing && !image) return existing;
       return persistPhoto(image, (upload) => {
@@ -124,21 +146,23 @@ export function createApp(file = process.env.WISHBOOK_DATA_FILE || (process.env.
     },
   });
   app.use((req, res, next) => {
+    if (!/^\/(?:api|uploads)(?:\/|$)/i.test(req.path)) return next();
     const requested = req.get('X-Wishbook-Member') || (req.method === 'GET' || req.method === 'HEAD' ? req.query.as : undefined);
     if (!publicMode() && !res.locals.accountMember && req.get('X-Wishbook-Member')?.startsWith('account-')) return reject(res, 'Sign in again.', 401);
-    res.locals.actor = res.locals.accountMember?.id ?? (publicMode() ? '' : state.members.some((member) => member.id === requested && !member.account) ? requested : 'yuki');
+    res.locals.actor = res.locals.accountMember?.id ?? (publicMode() ? '' : getState().members.some((member) => member.id === requested && !member.account) ? requested : 'yuki');
     next();
   });
   app.use('/api', (req, res, next) => {
     if (publicMode() && !res.locals.accountMember && !['GET', 'HEAD', 'OPTIONS'].includes(req.method)) return reject(res, 'Sign in to make changes.', 401);
     next();
   });
-  app.get('/api/state', (_req, res) => res.json(viewState(state, res.locals.actor)));
+  app.get('/api/state', (_req, res) => res.json(viewState(getState(), res.locals.actor)));
   app.get('/api/admin/metrics', (req, res) => {
     if (!canAdmin(req, res)) return reject(res, 'Admin access required.', 403);
-    res.json(metricsSnapshot(state));
+    res.json(metricsSnapshot(getState()));
   });
   app.post('/api/events', (req, res) => {
+    const state = getState();
     if (!res.locals.accountMember && !state.members.some((member) => !member.account && member.id === req.get('X-Wishbook-Member'))) {
       return reject(res, 'Sign in to record activity.', 403);
     }
@@ -147,8 +171,9 @@ export function createApp(file = process.env.WISHBOOK_DATA_FILE || (process.env.
     update(countEvent(state, event));
     res.status(204).end();
   });
-  mountCheckins(app, { uploads, getState: () => state, commit, reject, clean, clock, emptyReactions, canView, canParticipate });
-  mountUploads(app, uploads, (url, actor) => {
+  mountCheckins(app, { storage, getState, commit, reject, clean, clock, emptyReactions, canView, canParticipate });
+  mountUploads(app, storage, (url, actor) => {
+    const state = getState();
     const item = state.checkins.find((checkin) => checkin.photoUrl === url);
     if (item) return canView(groupFor(item.groupId), actor);
     const group = state.groups.find((item) => item.imageUrl === url);
@@ -157,9 +182,10 @@ export function createApp(file = process.env.WISHBOOK_DATA_FILE || (process.env.
   });
 
   app.patch('/api/profile', (req, res) => {
+    const state = getState();
     const { photo } = req.body ?? {};
     const image = decodePhoto(photo);
-    if (photo !== null && !image) return reject(res, photoError);
+    if (photo !== null && !image) return reject(res, photoError());
     const member = state.members.find((item) => item.id === res.locals.actor);
     if (!member) return reject(res, 'Member not found.', 404);
     persistPhoto(image, (avatarUrl) => commit({ ...state, members: state.members.map((item) => item === member
@@ -167,6 +193,7 @@ export function createApp(file = process.env.WISHBOOK_DATA_FILE || (process.env.
   });
 
   app.post('/api/groups', (req, res) => {
+    const state = getState();
     const { name, description, emoji, visibility = 'private', memberId = res.locals.actor, photo } = req.body ?? {};
     if (!state.members.some((member) => member.id === memberId)) return reject(res, 'Choose an existing member.');
     if ((res.locals.accountMember || req.get('X-Wishbook-Member') || state.members.some((member) => member.id === memberId && member.account)) && memberId !== res.locals.actor) return reject(res, 'Use your active member.', 403);
@@ -174,7 +201,7 @@ export function createApp(file = process.env.WISHBOOK_DATA_FILE || (process.env.
     if (!clean(name) || clean(name).length > 80) return reject(res, 'Enter a group name of up to 80 characters.');
     if (!validVisibility(visibility)) return reject(res, 'Choose Public or Private.');
     const image = decodePhoto(photo);
-    if (photo != null && !image) return reject(res, photoError);
+    if (photo != null && !image) return reject(res, photoError());
     const group = {
       id: randomUUID(), name: clean(name), description: clean(description).slice(0, 400),
       emoji: Array.from(clean(emoji)).slice(0, 8).join('') || '✦',
@@ -185,6 +212,7 @@ export function createApp(file = process.env.WISHBOOK_DATA_FILE || (process.env.
   });
 
   app.patch('/api/groups/:id', (req, res) => {
+    const state = getState();
     const group = groupFor(req.params.id);
     if (!manageGroup(group, res)) return;
     const name = clean(req.body?.name);
@@ -192,12 +220,13 @@ export function createApp(file = process.env.WISHBOOK_DATA_FILE || (process.env.
     if (!name || name.length > 80) return reject(res, 'Enter a group name of up to 80 characters.');
     if (!validVisibility(visibility)) return reject(res, 'Choose Public or Private.');
     const image = decodePhoto(photo);
-    if (photo != null && !image) return reject(res, photoError);
+    if (photo != null && !image) return reject(res, photoError());
     persistPhoto(image, (imageUrl) => commit({ ...state, groups: state.groups.map((item) => item === group
       ? { ...item, name, visibility, ...(photo === undefined ? {} : { imageUrl: imageUrl || null }) } : item) }, res, imageUrl && 'groupPhotoUploads'));
   });
 
   app.delete('/api/groups/:id', (req, res) => {
+    const state = getState();
     if (!manageGroup(groupFor(req.params.id), res)) return;
     const groups = state.groups.filter(({ id }) => id !== req.params.id);
     commit({ ...state, groups, goals: state.goals.filter((goal) => goal.groupId !== req.params.id),
@@ -206,6 +235,7 @@ export function createApp(file = process.env.WISHBOOK_DATA_FILE || (process.env.
   });
 
   app.post('/api/groups/:id/unexpected-moments', (req, res) => {
+    const state = getState();
     const group = groupFor(req.params.id);
     if (!editGroup(group, res)) return;
     const year = req.body?.year;
@@ -216,6 +246,7 @@ export function createApp(file = process.env.WISHBOOK_DATA_FILE || (process.env.
   });
 
   app.post('/api/groups/:id/members', (req, res) => {
+    const state = getState();
     const group = groupFor(req.params.id);
     if (!manageGroup(group, res)) return;
     const name = clean(req.body?.name);
@@ -235,6 +266,7 @@ export function createApp(file = process.env.WISHBOOK_DATA_FILE || (process.env.
   });
 
   function removeMember(group, memberId, res) {
+    const state = getState();
     if (memberId === res.locals.actor ? !editGroup(group, res) : !manageGroup(group, res)) return;
     if (!group.memberIds.includes(memberId)) return reject(res, 'Group member not found.', 404);
     if (group.memberIds.length === 1) return reject(res, 'A group needs at least one member. Delete the group instead.');
@@ -245,6 +277,7 @@ export function createApp(file = process.env.WISHBOOK_DATA_FILE || (process.env.
   }
   app.delete('/api/groups/:id/members/:memberId', (req, res) => removeMember(groupFor(req.params.id), req.params.memberId, res));
   function membershipActor(req, res) {
+    const state = getState();
     const memberId = req.body?.memberId;
     if (!state.members.some((member) => member.id === memberId)) { reject(res, 'Choose an existing member.'); return; }
     if ((res.locals.accountMember || req.get('X-Wishbook-Member') || state.members.some((member) => member.id === memberId && member.account)) && memberId !== res.locals.actor) { reject(res, 'Use your active member.', 403); return; }
@@ -257,6 +290,7 @@ export function createApp(file = process.env.WISHBOOK_DATA_FILE || (process.env.
   });
 
   app.post('/api/groups/:id/join', (req, res) => {
+    const state = getState();
     const group = groupFor(req.params.id);
     const actor = membershipActor(req, res);
     if (!actor) return;
@@ -269,6 +303,7 @@ export function createApp(file = process.env.WISHBOOK_DATA_FILE || (process.env.
   });
 
   app.post(['/api/goals', '/api/goals/bulk'], (req, res) => {
+    const state = getState();
     const { groupId, groupIds = [groupId], authorId, year, category, notes, titles } = req.body ?? {};
     if (!Array.isArray(groupIds) || !groupIds.length || groupIds.length > 50 ||
       groupIds.some((id) => typeof id !== 'string' || !id) || new Set(groupIds).size !== groupIds.length ||
@@ -299,6 +334,7 @@ export function createApp(file = process.env.WISHBOOK_DATA_FILE || (process.env.
   });
 
   app.patch('/api/goals/:id', (req, res) => {
+    const state = getState();
     const editable = editGoal(req.params.id, res);
     if (!editable) return;
     const { goal: original, group } = editable;
@@ -343,6 +379,7 @@ export function createApp(file = process.env.WISHBOOK_DATA_FILE || (process.env.
   });
 
   app.post('/api/goals/:id/reactions', (req, res) => {
+    const state = getState();
     const editable = editGoal(req.params.id, res);
     if (!editable) return;
     const { goal } = editable;
@@ -353,6 +390,7 @@ export function createApp(file = process.env.WISHBOOK_DATA_FILE || (process.env.
   });
 
   app.delete('/api/goals/:id', (req, res) => {
+    const state = getState();
     const editable = editGoal(req.params.id, res);
     if (!editable) return;
     const { goal, group } = editable;
@@ -365,7 +403,8 @@ export function createApp(file = process.env.WISHBOOK_DATA_FILE || (process.env.
   app.use(express.static(process.env.WISHBOOK_DIST ? resolve(process.env.WISHBOOK_DIST) : fileURLToPath(new URL('../dist/', import.meta.url))));
   app.use((error, _req, res, _next) => {
     if (error.status >= 400 && error.status < 500) return reject(res, 'Invalid request.', error.status);
-    console.error(error);
+    res.locals.storageFailed = true;
+    console.error('[server] Request failed:', error.code ?? error.name);
     reject(res, 'GoalRats could not save your changes.', 500);
   });
   return app;
@@ -373,5 +412,6 @@ export function createApp(file = process.env.WISHBOOK_DATA_FILE || (process.env.
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const port = Number(process.env.PORT || 3000);
-  createApp().listen(port, '0.0.0.0', () => console.log(`GoalRats listening on port ${port}`));
+  const app = await createPersistentApp();
+  app.listen(port, '0.0.0.0', () => console.log(`GoalRats listening on port ${port}`));
 }

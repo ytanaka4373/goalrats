@@ -1,9 +1,10 @@
 import express from 'express';
 import { randomUUID } from 'node:crypto';
-import { lstatSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { lstatSync } from 'node:fs';
 import { basename, join } from 'node:path';
 
-const maxPhotoBytes = 5 * 1024 * 1024;
+const maxPhotoMB = () => process.env.VERCEL === '1' ? 3 : 5;
+export const photoError = () => `Choose a JPG, PNG, GIF, or WebP photo up to ${maxPhotoMB()} MB.`;
 const uploadPath = /^\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.(?:jpg|png|gif|webp)$/;
 const formats = {
   jpeg: { ext: 'jpg', matches: (bytes) => bytes.subarray(0, 3).equals(Buffer.from([255, 216, 255])) },
@@ -14,6 +15,7 @@ const formats = {
 
 export function decodePhoto(photo) {
   if (typeof photo !== 'string') return null;
+  const maxPhotoBytes = maxPhotoMB() * 1024 * 1024;
   const [header, base64, ...rest] = photo.split(',');
   const type = /^data:image\/(jpeg|png|gif|webp);base64$/.exec(header)?.[1];
   if (!type || !base64 || rest.length || base64.length > Math.ceil(maxPhotoBytes / 3) * 4 || !/^[A-Za-z0-9+/]+={0,2}$/.test(base64)) return null;
@@ -22,20 +24,19 @@ export function decodePhoto(photo) {
   return bytes.length <= maxPhotoBytes && format.matches(bytes) ? { bytes, ext: format.ext } : null;
 }
 
-export function removePhoto(uploads, photoUrl) {
+export function removePhoto(storage, photoUrl) {
   if (!photoUrl?.startsWith('/uploads/') || !uploadPath.test(photoUrl.slice('/uploads'.length))) return;
-  try { rmSync(join(uploads, basename(photoUrl)), { force: true }); }
+  try { storage.deletePhoto(basename(photoUrl)); }
   catch (error) { console.error('Could not delete a photo:', error.message); }
 }
 
-export function savePhoto(uploads, image, id = randomUUID()) {
+export function savePhoto(storage, image, id = randomUUID()) {
   const filename = `${id}.${image.ext}`;
-  mkdirSync(uploads, { recursive: true });
-  writeFileSync(join(uploads, filename), image.bytes, { flag: 'wx', mode: 0o600 });
+  storage.addPhoto(filename, `image/${image.ext === 'jpg' ? 'jpeg' : image.ext}`, image.bytes);
   return `/uploads/${filename}`;
 }
 
-export function mountCheckins(app, { uploads, getState, commit, reject, clean, clock, emptyReactions, canView, canParticipate }) {
+export function mountCheckins(app, { storage, getState, commit, reject, clean, clock, emptyReactions, canView, canParticipate }) {
   app.post('/api/checkins', (req, res) => {
     const state = getState();
     const { groupId, goalId, title, notes, photo } = req.body ?? {};
@@ -45,13 +46,13 @@ export function mountCheckins(app, { uploads, getState, commit, reject, clean, c
     if (!clean(title) || clean(title).length > 160 || clean(notes).length > 2000) return reject(res, 'Enter a title up to 160 characters and a caption up to 2,000 characters.');
     if (goalId && !state.goals.some((goal) => goal.id === goalId && goal.groupId === groupId && goal.authorId === authorId)) return reject(res, 'Choose one of your goals in this group.');
     const image = photo == null ? null : decodePhoto(photo);
-    if (photo != null && !image) return reject(res, 'Choose a JPG, PNG, GIF, or WebP image up to 5 MB.');
+    if (photo != null && !image) return reject(res, photoError());
     const id = randomUUID();
     const checkin = { id, groupId, authorId, title: clean(title), notes: clean(notes), ...(goalId ? { goalId } : {}),
       createdAt: clock(), reactions: emptyReactions(), comments: [] };
-    if (image) checkin.photoUrl = savePhoto(uploads, image, id);
+    if (image) checkin.photoUrl = savePhoto(storage, image, id);
     try { commit({ ...state, checkins: [...state.checkins, checkin] }, res, image && 'photoCheckins'); }
-    catch (error) { removePhoto(uploads, checkin.photoUrl); throw error; }
+    catch (error) { removePhoto(storage, checkin.photoUrl); throw error; }
   });
 
   const edit = (update) => (req, res) => {
@@ -84,18 +85,27 @@ export function mountCheckins(app, { uploads, getState, commit, reject, clean, c
 
 }
 
-export function mountUploads(app, uploads, canRead) {
+export function mountUploads(app, storage, canRead) {
+  const uploads = storage.uploadsDirectory;
   app.use('/uploads', (req, res, next) => {
     res.setHeader('Cache-Control', 'no-store');
-    if (!uploadPath.test(req.path) || !canRead(`/uploads${req.path}`, res.locals.actor) ||
-      !lstatSync(join(uploads, basename(req.path)), { throwIfNoEntry: false })?.isFile()) return res.sendStatus(404);
+    if (!uploadPath.test(req.path) || !canRead(`/uploads${req.path}`, res.locals.actor)) return res.sendStatus(404);
     next();
-  }, express.static(uploads, {
+  }, uploads ? (req, res, next) => {
+    if (!lstatSync(join(uploads, basename(req.path)), { throwIfNoEntry: false })?.isFile()) return res.sendStatus(404);
+    next();
+  } : async (req, res) => {
+    if (!['GET', 'HEAD'].includes(req.method)) return res.sendStatus(404);
+    const photo = await storage.getPhoto(basename(req.path));
+    if (!photo) return res.sendStatus(404);
+    res.set({ 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': 'sandbox', 'Content-Type': photo.type });
+    res.send(photo.data);
+  }, ...(uploads ? [express.static(uploads, {
     cacheControl: false,
     index: false,
     setHeaders(res) {
       res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader('Content-Security-Policy', 'sandbox');
     },
-  }));
+  })] : []));
 }

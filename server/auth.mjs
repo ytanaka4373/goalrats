@@ -1,6 +1,5 @@
 import { createHmac, randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
-import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { decodePhoto } from './checkins.mjs';
+import { decodePhoto, photoError } from './checkins.mjs';
 import { origin, publicMode } from './security.mjs';
 
 const sessionCookie = 'goalrats_session';
@@ -31,12 +30,16 @@ function emailConfig() {
 }
 
 
-export function mountAuth(app, { file, register, lookup, previewAdmin }) {
-  const authFile = `${file}.auth`;
-  const store = existsSync(authFile) ? JSON.parse(readFileSync(authFile, 'utf8')) : { secret: token(), sessions: {} };
-  store.emailCodes ??= {};
-  store.emailDeliveries ??= [];
+export function initializeAuth(existing) {
+  if (existing?.emailCodes && existing?.emailDeliveries) return existing;
+  return { secret: token(), sessions: {}, emailCodes: {}, emailDeliveries: [], ...existing };
+}
+
+export function mountAuth(app, { storage, register, lookup, previewAdmin }) {
+  const authSecret = storage.authSecret ?? storage.get('auth').secret;
+  const authStore = () => storage.get('auth');
   function save() {
+    const store = authStore();
     const now = Date.now();
     for (const [id, session] of Object.entries(store.sessions)) if (session.expires <= now) delete store.sessions[id];
     for (const [key, entry] of Object.entries(store.emailCodes)) {
@@ -45,11 +48,9 @@ export function mountAuth(app, { file, register, lookup, previewAdmin }) {
       if (!entry.sends.length) delete store.emailCodes[key];
     }
     store.emailDeliveries = store.emailDeliveries.filter((time) => time > now - deliveryWindow);
-    writeFileSync(`${authFile}.tmp`, JSON.stringify(store), { mode: 0o600 });
-    renameSync(`${authFile}.tmp`, authFile);
+    storage.set('auth', store);
   }
-  if (!existsSync(authFile)) save();
-  const sign = (value) => createHmac('sha256', store.secret).update(value).digest('base64url');
+  const sign = (value) => createHmac('sha256', authSecret).update(value).digest('base64url');
   const adminKeys = new Set(['yuki.tnak@gmail.com', ...(process.env.ADMIN_EMAILS ?? '').split(',')]
     .map(emailAddress).filter(Boolean).map((email) => sign(`email-account:resend::${email}`)));
   const isAdmin = (member) => Boolean(member?.account?.provider === 'email' && !member.account.preview && adminKeys.has(member.account.key));
@@ -57,9 +58,9 @@ export function mountAuth(app, { file, register, lookup, previewAdmin }) {
     const member = res.locals.accountMember;
     return member ? isAdmin(member) : process.env.ALLOW_PREVIEW_AUTH === 'true' && previewAdmin(req.get('X-Wishbook-Member'));
   };
-  const sessionSecret = process.env.SESSION_SECRET || store.secret;
+  const sessionSecret = process.env.SESSION_SECRET || authSecret;
   if (Buffer.byteLength(sessionSecret) < 32) throw new Error('SESSION_SECRET must be at least 32 bytes.');
-  const signCookie = (name, value) => createHmac('sha256', name === previewCookie ? store.secret : sessionSecret).update(`${name}:${value}`).digest('base64url');
+  const signCookie = (name, value) => createHmac('sha256', name === previewCookie ? authSecret : sessionSecret).update(`${name}:${value}`).digest('base64url');
   const signed = (name, value) => `${value}.${signCookie(name, value)}`;
   function verify(name, value) {
     if (!value) return;
@@ -81,6 +82,7 @@ export function mountAuth(app, { file, register, lookup, previewAdmin }) {
     return [readCookie(req, sessionCookie), verify(sessionCookie, bearer)];
   }
   function startSession(req, res, member) {
+    const store = authStore();
     for (const previous of sessionIds(req)) if (previous) delete store.sessions[previous];
     const id = token();
     store.sessions[id] = { memberId: member.id, expires: Date.now() + sessionAge };
@@ -97,6 +99,8 @@ export function mountAuth(app, { file, register, lookup, previewAdmin }) {
   });
 
   app.use((req, res, next) => {
+    if (!/^\/(?:api|uploads)(?:\/|$)/i.test(req.path)) return next();
+    const store = authStore();
     for (const id of sessionIds(req)) {
       const session = id && store.sessions[id];
       const member = session?.expires > Date.now() ? lookup(session.memberId) : undefined;
@@ -107,6 +111,7 @@ export function mountAuth(app, { file, register, lookup, previewAdmin }) {
   });
   app.get('/api/auth/me', (req, res) => res.json(status(req, res)));
   app.post('/api/auth/email/request-code', async (req, res) => {
+    const store = authStore();
     const email = emailAddress(req.body?.email);
     const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
     if (!email || name.length > 60) return res.status(400).json({ error: 'Enter a valid email and an optional name up to 60 characters.' });
@@ -150,6 +155,7 @@ export function mountAuth(app, { file, register, lookup, previewAdmin }) {
       ...(delivery === 'preview' ? { previewCode: code } : {}) });
   });
   app.post('/api/auth/email/verify-code', (req, res) => {
+    const store = authStore();
     const { code, photo } = req.body ?? {};
     const email = emailAddress(req.body?.email);
     if (!email) return res.status(400).json({ error: 'Enter a valid email address.' });
@@ -171,7 +177,7 @@ export function mountAuth(app, { file, register, lookup, previewAdmin }) {
       return res.status(400).json({ error: challenge.attempts ? 'Incorrect code. Try again.' : 'Too many incorrect codes. Request a new code.' });
     }
     const image = decodePhoto(photo);
-    if (photo != null && !image) return res.status(400).json({ error: 'Choose a JPG, PNG, GIF, or WebP photo up to 5 MB.' });
+    if (photo != null && !image) return res.status(400).json({ error: photoError() });
     const name = challenge.name || (typeof req.body?.name === 'string' ? req.body.name.trim() : '');
     if (name.length > 60) return res.status(400).json({ error: 'Enter a name up to 60 characters.' });
     delete entry.challenge;
@@ -182,6 +188,7 @@ export function mountAuth(app, { file, register, lookup, previewAdmin }) {
     res.json({ ...status(req, res), sessionToken });
   });
   app.post('/api/auth/logout', (req, res) => {
+    const store = authStore();
     const active = sessionIds(req).filter((id) => id && Object.hasOwn(store.sessions, id));
     if (active.length) {
       for (const id of active) delete store.sessions[id];
