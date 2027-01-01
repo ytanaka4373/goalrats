@@ -1,5 +1,5 @@
 import express from 'express';
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -24,6 +24,7 @@ const validYear = (year) => Number.isInteger(year) && year >= 1900 && year < 999
 const validVisibility = (visibility) => visibility === 'public' || visibility === 'private';
 const canParticipate = (group, actor) => Boolean(actor && group?.memberIds.includes(actor) && (!group.accountOwned || actor.startsWith('account-')));
 const canView = (group, actor) => Boolean(group && (group.visibility === 'public' || canParticipate(group, actor)));
+const coverFor = ({ imageUrl, ...group }) => imageUrl === null ? undefined : imageUrl ?? demoCover(group);
 
 function viewState(state, actor) {
   const groups = state.groups.filter((group) => canView(group, actor));
@@ -35,8 +36,8 @@ function viewState(state, actor) {
       ...(account ? { signedInOnly: true } : {}),
       avatarUrl: avatarUrl ?? (avatarCustomized ? undefined : demoPortrait({ id })),
     }));
-  return { members, groups: groups.map(({ imageUrl, ...group }) => ({
-    ...group, imageUrl: imageUrl === null ? undefined : imageUrl ?? demoCover(group),
+  return { members, groups: groups.map(({ imageUrl, inviteCode, ...group }) => ({
+    ...group, imageUrl: coverFor({ ...group, imageUrl }),
   })), goals: state.goals.filter((goal) => ids.has(goal.groupId)), checkins: state.checkins.filter((item) => ids.has(item.groupId)),
   unexpectedMoments: state.unexpectedMoments.filter((item) => ids.has(item.groupId)) };
 }
@@ -93,6 +94,10 @@ export function createApp(file, storage = localStorage(file ?? localFile())) {
   };
   const reject = (res, message, status = 400) => res.status(status).json({ error: message });
   const groupFor = (id) => getState().groups.find((group) => group.id === id);
+  const invitedGroup = (state, code) => /^[A-Za-z0-9_-]{24}$/.test(code) && state.groups.find((group) => group.inviteCode === code);
+  const addGroupMember = (state, group, actor) => ({
+    ...state, groups: state.groups.map((item) => item === group ? { ...group, memberIds: [...group.memberIds, actor] } : item),
+  });
   const persistPhoto = (image, saveWithUrl) => {
     const url = image && savePhoto(storage, image);
     try { return saveWithUrl(url); }
@@ -214,6 +219,24 @@ export function createApp(file, storage = localStorage(file ?? localFile())) {
     next();
   });
   app.get('/api/state', (_req, res) => res.json(viewState(getState(), res.locals.actor)));
+  app.get('/api/invites/:code', (req, res) => {
+    const group = invitedGroup(getState(), req.params.code);
+    if (!group) return reject(res, 'This invite link is no longer valid.', 404);
+    const { id, name, visibility, memberIds } = group;
+    res.json({ group: { id, name, visibility, memberCount: memberIds.length,
+      ...(visibility === 'public' ? { imageUrl: coverFor(group) } : {}) },
+    alreadyMember: canParticipate(group, res.locals.accountMember?.id) });
+  });
+  app.post('/api/invites/:code/join', (req, res) => {
+    const actor = res.locals.accountMember?.id;
+    if (!actor) return reject(res, 'Sign in to join this group.', 401);
+    const state = getState();
+    const group = invitedGroup(state, req.params.code);
+    if (!group) return reject(res, 'This invite link is no longer valid.', 404);
+    const next = group.memberIds.includes(actor) ? state : addGroupMember(state, group, actor);
+    if (next !== state) update(next);
+    res.json({ ...viewState(next, actor), groupId: group.id });
+  });
   app.get('/api/admin/metrics', (req, res) => {
     if (!canAdmin(req, res)) return reject(res, 'Admin access required.', 403);
     res.json(metricsSnapshot(getState()));
@@ -280,6 +303,20 @@ export function createApp(file, storage = localStorage(file ?? localFile())) {
     if (!goals) return;
     if (goals === state.goals) return res.json(viewState(state, res.locals.actor));
     commit({ ...state, goals }, res);
+  });
+
+  app.post('/api/groups/:groupId/invite', (req, res) => {
+    if (!res.locals.accountMember) return reject(res, 'Sign in to share an invite.', 401);
+    const group = groupFor(req.params.groupId);
+    if (!editGroup(group, res)) return;
+    const { reset = false } = req.body ?? {};
+    if (typeof reset !== 'boolean') return reject(res, 'Choose whether to reset the invite link.');
+    if (reset && group.memberIds[0] !== res.locals.actor) return reject(res, 'Only the group owner can reset the invite link.', 403);
+    if (group.inviteCode && !reset) return res.json({ inviteCode: group.inviteCode });
+    const inviteCode = randomBytes(18).toString('base64url');
+    const state = getState();
+    update({ ...state, groups: state.groups.map((item) => item === group ? { ...group, inviteCode } : item) });
+    res.json({ inviteCode });
   });
 
   app.patch('/api/groups/:id', (req, res) => {
@@ -370,7 +407,7 @@ export function createApp(file, storage = localStorage(file ?? localFile())) {
     if (group.visibility !== 'public') return reject(res, 'Private groups are invite-only.', 403);
     if (group.accountOwned && !res.locals.accountMember) return reject(res, 'Sign in to join this group.', 403);
     if (group.memberIds.includes(actor)) return reject(res, 'You already belong to this group.', 409);
-    commit({ ...state, groups: state.groups.map((item) => item === group ? { ...group, memberIds: [...group.memberIds, actor] } : item) }, res);
+    commit(addGroupMember(state, group, actor), res);
   });
 
   app.post(['/api/goals', '/api/goals/bulk'], (req, res) => {

@@ -5,6 +5,22 @@ const key = 'wishbook:view';
 const yearKey = (location: string) => `wishbook:year:${location}`;
 const standaloneViews = ['feed', 'checkin', 'admin'];
 
+export function readInvite() {
+  return new URLSearchParams(window.location.search).get('invite');
+}
+
+export function inviteUrl(code: string) {
+  const url = new URL('/', window.location.origin);
+  url.searchParams.set('invite', code);
+  return url.href;
+}
+
+export function clearInvite() {
+  const url = new URL(window.location.href);
+  url.searchParams.delete('invite');
+  window.history.replaceState(window.history.state, '', url);
+}
+
 function read(key: string) {
   try { return window.localStorage.getItem(key); } catch { return null; }
 }

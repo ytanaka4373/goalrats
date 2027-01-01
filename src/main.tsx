@@ -7,8 +7,9 @@ import { AdminMetrics } from './admin';
 import { authRequest, ProfileDialog, SignInDialog, type Auth } from './auth';
 import { Avatar, AvatarStack, Dialog, GoalPhoto, GroupPicture, Reactions, RolloverDialog, StatusSelect, VisibilityBadge } from './components';
 import { CopyGoalsDialog, goalSources, GoalForm, GroupForm, ManageGroup } from './forms';
+import { InviteJoin, InviteShare, type JoinedInvite } from './invites';
 import { categories, completion, hasRolloverCopy, statuses, yearOptions, type Cheer, type Goal, type Group, type Mutation, type State, type Status } from './model';
-import { readView, storeView, viewUrl, yearFor, type GroupTab, type View } from './navigation';
+import { clearInvite, readInvite, readView, storeView, viewUrl, yearFor, type GroupTab, type View } from './navigation';
 import { PhotoActor } from './photos';
 import { goalSheetSection, recapSections } from './recap-data.mjs';
 import { goalClusters } from './shared-goals.mjs';
@@ -26,7 +27,7 @@ async function request(active: string, path: string, method = 'GET', body?: obje
   return result;
 }
 
-type Modal = { kind: 'group' | 'member' | 'manage' | 'pick-group' | 'profile' | 'share' | 'annual' } | { kind: 'add'; groupId?: string } | { kind: 'edit' | 'delete'; goal: Goal } | { kind: 'checkin'; group: Group; goal?: Goal } | { kind: 'copy'; group: Group };
+type Modal = { kind: 'group' | 'member' | 'manage' | 'pick-group' | 'profile' | 'share' | 'annual' } | { kind: 'add'; groupId?: string } | { kind: 'edit' | 'delete'; goal: Goal } | { kind: 'checkin'; group: Group; goal?: Goal } | { kind: 'copy' | 'invite'; group: Group };
 const groupTabs = [
   { id: 'goals', label: 'Goals', Icon: NotebookPen },
   { id: 'checkins', label: 'Check-ins', Icon: Activity },
@@ -42,6 +43,8 @@ function App() {
   const [auth, setAuth] = useState<Auth>();
   const [authActor, setAuthActor] = useState('');
   const [signInOpen, setSignInOpen] = useState(false);
+  const [invite, setInvite] = useState(readInvite);
+  const [autoJoin, setAutoJoin] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
   const [authError, setAuthError] = useState('');
   const { location, year, tab } = view;
@@ -102,6 +105,8 @@ function App() {
       resetFilters();
       setModal(undefined);
       setSignInOpen(false);
+      setInvite(readInvite());
+      setAutoJoin(false);
       setWalk(false);
       setRollover(undefined);
       setToast(undefined);
@@ -203,10 +208,27 @@ function App() {
     setView({ ...view, location: nextLocation, year: yearFor(nextLocation), tab: 'goals' });
     setModal(undefined);
     setSignInOpen(false);
+    setAutoJoin(Boolean(invite && next.user));
     setWalk(false);
     setRollover(undefined);
     setToast(undefined);
     setAuthError('');
+    resetFilters();
+  }
+
+  function dismissInvite() {
+    clearInvite();
+    setInvite(null);
+    setAutoJoin(false);
+  }
+
+  function joinedInvite(result: JoinedInvite) {
+    const { groupId, ...state } = result;
+    if (!auth?.user || activeRef.current !== auth.user.id) return;
+    dismissInvite();
+    setSnapshot({ active: auth.user.id, state });
+    const years = state.goals.filter((goal) => goal.groupId === groupId).map((goal) => goal.year);
+    changeView({ location: groupId, active: view.active, year: yearFor(groupId, years), tab: 'goals' });
     resetFilters();
   }
 
@@ -341,6 +363,7 @@ function App() {
               <h1>{group?.imageUrl && <GroupPicture group={group} />}{group?.name ?? 'My Goals'}</h1>
               {group?.description && <p>{group.description}</p>}
               {group && <div className="group-people"><VisibilityBadge visibility={group.visibility} /><AvatarStack members={members} /><span>{members.length} {members.length === 1 ? 'friend' : 'friends'}</span>{managesGroup && <button className="button outline small" onClick={() => setModal({ kind: 'member' })}><Plus size={15} /> Add Member</button>}{joined && <button className="button outline small" onClick={() => setModal({ kind: 'manage' })}><Settings2 size={15} /> {managesGroup ? 'Manage group' : 'Membership'}</button>}</div>}
+              {group && joined && auth.user && <button className="button outline small invite-button" onClick={() => setModal({ kind: 'invite', group })}><Users size={15} /> Invite</button>}
               {(!group || joined) && <ActivitySummary checkins={myCheckins} />}
             </div>
             <div className="hero-actions">
@@ -412,6 +435,10 @@ function App() {
       </main>
     </div>
     {signInOpen && <SignInDialog emailDelivery={auth.emailDelivery} onClose={() => setSignInOpen(false)} onSignIn={switchSession} />}
+    {invite !== null && !signInOpen && <InviteJoin key={invite} code={invite} signedIn={Boolean(auth.user)} autoJoin={autoJoin}
+      onClose={dismissInvite} onSignIn={() => setSignInOpen(true)} onJoined={joinedInvite} />}
+    {modal?.kind === 'invite' && <InviteShare group={modal.group} owner={modal.group.memberIds[0] === active}
+      onClose={() => setModal(undefined)} onCopied={() => setToast({ text: 'Link copied!' })} />}
     {modal?.kind === 'profile' && <ProfileDialog member={current} mutate={mutate} onClose={() => setModal(undefined)} />}
     {(modal?.kind === 'add' || modal?.kind === 'edit') && <GoalForm active={active} enforceAuthor={!auth.previewAllowed} state={state} group={group} defaultGroup={modal.kind === 'add' ? modal.groupId : undefined} year={year || 2026} goal={modal.kind === 'edit' ? modal.goal : undefined} mutate={mutate} onSaved={goalSaved} onClose={() => setModal(undefined)} />}
     {(modal?.kind === 'group' || modal?.kind === 'member') && <GroupForm state={state} active={active} signedIn={Boolean(auth.user)} group={modal.kind === 'member' ? group : undefined} mutate={mutate} onCreated={(id, years) => {

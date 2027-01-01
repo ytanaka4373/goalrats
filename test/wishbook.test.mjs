@@ -397,6 +397,74 @@ test('Signed-in members copy their selected or all goals during group creation a
   assert.equal((await send(copy.photoUrl, 'GET', undefined, owner.session)).status, 404);
 });
 
+test('Group invites are private to members, let friends join, and can be replaced by the owner', async (t) => {
+  const { url, file } = await setup(t);
+  async function api(path, body, session) {
+    const response = await fetch(url + '/api' + path, { method: body ? 'POST' : 'GET',
+      headers: { ...(body ? { 'Content-Type': 'application/json' } : {}), ...(session ? { Cookie: session } : {}) },
+      body: body ? JSON.stringify(body) : undefined });
+    return { response, status: response.status, data: await response.json() };
+  }
+  async function account(name) {
+    const { response, status, data } = await api('/auth/email/signup', { name, email: name + '@example.test', password: 'invite-test-password' });
+    assert.equal(status, 200);
+    return { session: cookie(response, 'goalrats_session'), id: data.user.id };
+  }
+  const owner = await account('InviteOwner');
+  const friend = await account('InvitedFriend');
+  const outsider = await account('InviteOutsider');
+  const { data: created } = await api('/groups', { name: 'Private Invite Crew', photo }, owner.session);
+  const group = created.groups.at(-1);
+  const invite = `/groups/${group.id}/invite`;
+  assert.equal((await api('/goals', { groupId: group.id, titles: ['Private plan'], authorId: owner.id, category: 'Fun', year: 2026 }, owner.session)).status, 200);
+  assert.equal((await api('/checkins', { groupId: group.id, title: 'Private update' }, owner.session)).status, 200);
+  assert.equal((await api(invite, {})).status, 401);
+  assert.equal((await api(invite, {}, friend.session)).status, 404);
+  assert.equal((await api(invite, { reset: 'yes' }, owner.session)).status, 400);
+  const { data: link, status } = await api(invite, {}, owner.session);
+  assert.equal(status, 200);
+  assert.match(link.inviteCode, /^[A-Za-z0-9_-]{24}$/);
+  assert.deepEqual((await api(invite, {}, owner.session)).data, link);
+  assert.equal(JSON.parse(await readFile(file, 'utf8')).groups.find(({ id }) => id === group.id).inviteCode, link.inviteCode);
+  const path = '/invites/' + link.inviteCode;
+  const preview = await api(path);
+  assert.equal(preview.status, 200);
+  assert.equal(preview.response.headers.get('cache-control'), 'no-store');
+  assert.deepEqual(preview.data, { group: { id: group.id, name: group.name, visibility: 'private', memberCount: 1 }, alreadyMember: false });
+  assert.equal((await api(path + '/join', {})).status, 401);
+  assert.equal((await api('/invites/invalid', undefined)).status, 404);
+  assert.equal((await fetch(url + group.imageUrl)).status, 404);
+  const joined = await api(path + '/join', { memberId: outsider.id }, friend.session);
+  assert.equal(joined.status, 200);
+  assert.equal(joined.data.groupId, group.id);
+  assert.deepEqual(joined.data.groups.find(({ id }) => id === group.id).memberIds, [owner.id, friend.id]);
+  assert.equal(joined.data.goals.find(({ groupId }) => groupId === group.id).title, 'Private plan');
+  assert.equal(joined.data.checkins.find(({ groupId }) => groupId === group.id).title, 'Private update');
+  assert.equal((await fetch(url + group.imageUrl, { headers: { Cookie: friend.session } })).status, 200);
+  assert.equal((await api(path, undefined, friend.session)).data.alreadyMember, true);
+  assert.deepEqual((await api(path + '/join', {}, friend.session)).data, joined.data);
+  assert.deepEqual((await api(invite, {}, friend.session)).data, link);
+  assert.equal((await api(invite, { reset: true }, friend.session)).status, 403);
+  assert.ok((await api('/state', undefined, owner.session)).data.groups.every((item) => !('inviteCode' in item)));
+  const { status: reset, data: replacement } = await api(invite, { reset: true }, owner.session);
+  assert.equal(reset, 200);
+  assert.notEqual(replacement.inviteCode, link.inviteCode);
+  assert.equal((await api(path)).status, 404);
+  assert.equal((await api(path + '/join', {}, outsider.session)).status, 404);
+  assert.equal((await api('/invites/' + replacement.inviteCode)).data.group.memberCount, 2);
+
+  const { data: publicState } = await api('/groups', { name: 'Public Invite Crew', visibility: 'public', photo }, owner.session);
+  const publicGroup = publicState.groups.at(-1);
+  const publicInvite = `/groups/${publicGroup.id}/invite`;
+  assert.equal((await api(publicInvite, {}, outsider.session)).status, 403);
+  assert.equal((await api(publicInvite, { reset: true }, outsider.session)).status, 403);
+  const publicCode = (await api(publicInvite, {}, owner.session)).data.inviteCode;
+  assert.ok((await api('/state')).data.groups.every((item) => !('inviteCode' in item)));
+  assert.deepEqual((await api('/invites/' + publicCode)).data, { group: { id: publicGroup.id, name: publicGroup.name,
+    visibility: 'public', memberCount: 1, imageUrl: publicGroup.imageUrl }, alreadyMember: false });
+  assert.equal((await api(`/invites/${publicCode}/join`, {}, outsider.session)).data.groupId, publicGroup.id);
+});
+
 test('A goal status, memory, reaction, and edit persist; rollover copies once', async (t) => {
   const { call } = await setup(t);
   const [code, result] = await call('/goals/seed-2', 'PATCH', { status: 'rolled_over', yearEndNote: 'Ran ten miles together.' });
