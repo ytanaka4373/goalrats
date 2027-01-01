@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Download, RefreshCw } from 'lucide-react';
+import { Dialog } from './components';
 import { sessionHeaders } from './session';
 import './admin.css';
 
@@ -75,6 +76,9 @@ export function AdminMetrics({ active }: { active: string }) {
   const [reload, setReload] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [confirmReset, setConfirmReset] = useState(false);
+  const [resetting, setResetting] = useState(false);
+  const [resetStatus, setResetStatus] = useState('');
   useEffect(() => {
     const controller = new AbortController();
     setLoading(true);
@@ -89,16 +93,42 @@ export function AdminMetrics({ active }: { active: string }) {
       }).finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
   }, [active, reload]);
+  async function resetAnalytics() {
+    setConfirmReset(false);
+    setResetting(true);
+    setError('');
+    setResetStatus('');
+    try {
+      const res = await fetch('/api/admin/metrics/reset', { method: 'POST', headers: { ...sessionHeaders(), 'X-Wishbook-Member': active } });
+      if (!res.ok) throw new Error(res.status === 403 ? 'Admin access required.' : 'Could not reset analytics. Try again.');
+      setData(await res.json());
+      setResetStatus('Feature counters reset.');
+    } catch (problem) {
+      setError((problem as Error).message);
+    } finally {
+      setResetting(false);
+    }
+  }
   const stats = data && values(data);
   const peak = data ? Math.max(1, ...data.trend.flatMap((day) => series.map(([key]) => day[key]))) : 1;
   return <section className="metrics" aria-labelledby="metrics-title">
     <header className="metrics-header"><h1 id="metrics-title">Admin Metrics</h1>
       <div className="metrics-actions">
-        <button className="button outline small" disabled={loading} onClick={() => setReload((value) => value + 1)}><RefreshCw size={16} /> Refresh</button>
-        <button className="button primary small" disabled={!data || loading} onClick={() => data && downloadCsv(data)}><Download size={16} /> Download CSV</button>
+        <button className="button outline small" disabled={loading || resetting} onClick={() => { setResetStatus(''); setReload((value) => value + 1); }}><RefreshCw size={16} /> Refresh</button>
+        <button className="button primary small" disabled={!data || loading || resetting} onClick={() => data && downloadCsv(data)}><Download size={16} /> Download CSV</button>
+        <button className="button outline small" disabled={!data || loading || resetting} onClick={() => setConfirmReset(true)}>Reset analytics</button>
       </div>
     </header>
     {error && <p className="error" role="alert">{error}</p>}
+    {resetting && <p role="status">Resetting feature counters…</p>}
+    {resetStatus && <p role="status">{resetStatus}</p>}
+    {confirmReset && <Dialog title="Reset analytics?" onClose={() => setConfirmReset(false)}>
+      <p>This clears feature counters. Accounts, groups, goals, check-ins, and photos stay unchanged.</p>
+      <div className="dialog-actions">
+        <button className="button outline" onClick={() => setConfirmReset(false)}>Cancel</button>
+        <button className="button primary" onClick={() => void resetAnalytics()}>Reset counters</button>
+      </div>
+    </Dialog>}
     {loading && !data && <p role="status">Loading metrics…</p>}
     {data && stats && <>
       <Numbers rows={stats.kpis} />

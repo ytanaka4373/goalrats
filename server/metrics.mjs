@@ -14,6 +14,10 @@ export const countEvent = (state, event) => ({
   ...state, featureEvents: { ...state.featureEvents, [event]: (state.featureEvents?.[event] ?? 0) + 1 },
 });
 
+export const resetFeatureEvents = (state) => ({
+  ...state, featureEvents: Object.fromEntries(eventKeys.map((key) => [key, 0])),
+});
+
 export function metricsSnapshot(state, now = Date.now()) {
   const today = Math.floor(now / dayMs);
   const trend = Array.from({ length: 7 }, (_, i) => ({ day: dayLabel(today - 6 + i), goals: 0, checkins: 0, signups: 0 }));

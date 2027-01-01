@@ -97,6 +97,7 @@ test('Metrics require an allowlisted account, even if a non-admin claims the pre
   const path = '/api/admin/metrics';
   const actor = { 'X-Wishbook-Member': 'yuki' };
   assert.equal((await send(path, 'GET', undefined, actor)).status, 403);
+  assert.equal((await send(path + '/reset', 'POST', undefined, actor)).status, 403);
   for (const [email, allowed] of [['yuki.tnak@gmail.com', true], ['staff@example.test', false], ['friend@example.test', false]]) {
     const response = await send(`/api/auth/email/${allowed ? 'signin' : 'signup'}`, 'POST', { email, name: 'Test Friend', password });
     assert.equal(response.status, 200);
@@ -105,12 +106,15 @@ test('Metrics require an allowlisted account, even if a non-admin claims the pre
     assert.equal((await (await send('/api/auth/me', 'GET', undefined, headers)).json()).isAdmin, allowed);
     const data = await send(path, 'GET', undefined, headers);
     assert.equal(data.status, allowed ? 200 : 403);
+    const reset = await send(path + '/reset', 'POST', undefined, headers);
+    assert.equal(reset.status, allowed ? 200 : 403);
     if (allowed) {
       assert.equal(data.headers.get('cache-control'), 'no-store');
       const metrics = await data.json();
       assert.equal(metrics.users.recentSignups, 1);
       assert.equal(metrics.users.verifiedEmail, metrics.users.recentSignups);
       assert.ok(!JSON.stringify(metrics).includes(email));
+      assert.deepEqual((await reset.json()).events, metrics.events);
     } else {
       process.env.ALLOW_PREVIEW_AUTH = 'true';
       assert.equal((await send(path, 'GET', undefined, headers)).status, 403);
@@ -161,6 +165,20 @@ test('Preview metrics count accepted activity and reject unauthenticated or inva
   assert.ok(after.users.dau >= 1 && after.users.dau <= after.users.wau && after.users.wau <= after.users.mau);
   assert.equal(after.groups.rows.find(({ name }) => name === 'New friends').members, 1);
   assert.equal((await send('/api/state', 'GET', undefined, actor).then((res) => res.json())).featureEvents, undefined);
+  const resetPath = path + '/reset';
+  assert.equal((await send(resetPath, 'POST', undefined, { 'X-Wishbook-Member': 'maya' })).status, 403);
+  assert.equal((await send(resetPath, 'POST', undefined, { ...actor, Origin: 'https://wrong.example.test' })).status, 403);
+  assert.deepEqual((await metrics()).events, after.events);
+  const response = await send(resetPath, 'POST', undefined, actor);
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('cache-control'), 'no-store');
+  const { events, generatedAt: _resetTime, ...remaining } = await response.json();
+  const { events: _previousEvents, generatedAt: _previousTime, ...previous } = after;
+  assert.deepEqual(events, Object.fromEntries(Object.keys(after.events).map((key) => [key, 0])));
+  assert.deepEqual(remaining, previous);
+  assert.deepEqual((await metrics()).events, events);
+  assert.equal((await send('/api/events', 'POST', { event: 'canvaClicks' }, actor)).status, 204);
+  assert.equal((await metrics()).events.canvaClicks, 1);
 });
 
 test('An empty metrics snapshot has seven zero days and no invalid rates', () => {

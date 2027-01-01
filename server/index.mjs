@@ -9,7 +9,7 @@ import { initializeAuth, mountAuth } from './auth.mjs';
 import { mountSecurity, publicMode, uploadRequest } from './security.mjs';
 import { goalTitleLength, MAX_GOAL_TITLE_LENGTH } from '../src/goal-title.mjs';
 import { goalCopies } from '../src/shared-goals.mjs';
-import { clientEvents, countEvent, metricsSnapshot } from './metrics.mjs';
+import { clientEvents, countEvent, metricsSnapshot, resetFeatureEvents } from './metrics.mjs';
 import { localStorage, postgresStorage } from './storage.mjs';
 import { blobStorage } from './blob-storage.mjs';
 
@@ -148,6 +148,12 @@ export function createApp(file, storage = localStorage(file ?? localFile())) {
         return member;
       });
     },
+  });
+  app.post('/api/admin/metrics/reset', (req, res) => {
+    if (!canAdmin(req, res)) return reject(res, 'Admin access required.', 403);
+    const state = resetFeatureEvents(getState());
+    update(state);
+    res.json(metricsSnapshot(state));
   });
   app.use((req, res, next) => {
     if (!/^\/(?:api|uploads)(?:\/|$)/i.test(req.path)) return next();

@@ -277,8 +277,19 @@ try {
     assert.ok(exported.includes(`"Feature events","${label}","1"`), label);
   }
   assert.ok(exported.includes('"Chrome Goal Crew"'));
+  await click(named('Reset analytics', '.metrics button'));
+  await observe(named('Reset analytics?', 'dialog h2'));
+  await capture('confirm-analytics-reset');
+  await click(named('Cancel', 'dialog button'));
+  const readEvents = () => evaluate("fetch('/api/admin/metrics', { headers: { 'X-Wishbook-Member': 'yuki' } }).then(res => res.json()).then(data => data.events)");
+  assert.equal((await readEvents()).canvaClicks, 1);
+  await click(named('Reset analytics', '.metrics button'));
+  await click(named('Reset counters', 'dialog button'));
+  await observe(named('Feature counters reset.', '.metrics [role="status"]'));
+  assert.ok(Object.values(await readEvents()).every((value) => value === 0));
+  await capture('analytics-reset');
   assert.deepEqual(errors, []);
-  console.log('Admin metrics: non-admin UI and API 403, preview access, live chart, refresh, feature counts and CSV export OK');
+  console.log('Admin metrics: non-admin UI and API 403, preview access, live chart, refresh, feature counts, CSV export and confirmed reset OK');
   console.log(`Chrome ${mobile ? 'mobile' : 'desktop'} evidence: ${destination}`);
 } finally {
   ws?.close();
