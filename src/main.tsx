@@ -1,11 +1,13 @@
 import { StrictMode, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { Activity, BookOpen, CalendarDays, Check, ChevronDown, Circle, Clock3, Compass, Ellipsis, Flag, LayoutGrid, Newspaper, NotebookPen, Plus, Settings2, Sparkles, Target, Trophy, Users, X } from 'lucide-react';
+import { Activity, BookOpen, CalendarDays, Camera, Check, ChevronDown, Circle, Clock3, Compass, Ellipsis, Flag, LayoutGrid, Newspaper, NotebookPen, Plus, Settings2, Sparkles, Target, Trophy, Users, X } from 'lucide-react';
 import { ActivitySummary, CheckinFeed, CheckinForm, Leaderboard } from './activity';
-import { Avatar, AvatarStack, Dialog, GroupIcon, Reactions, RolloverDialog, StatusSelect, VisibilityBadge } from './components';
+import { authRequest, ProfileDialog, ProviderIcon, SignInDialog, type Auth } from './auth';
+import { Avatar, AvatarStack, Dialog, GroupIcon, GroupPicture, Reactions, RolloverDialog, StatusSelect, VisibilityBadge } from './components';
 import { GoalForm, GroupForm, ManageGroup } from './forms';
 import { categories, completion, hasRolloverCopy, statuses, yearOptions, type Cheer, type Goal, type Group, type Mutation, type State, type Status } from './model';
 import { readView, storeView, viewUrl, yearFor, type GroupTab, type View } from './navigation';
+import { PhotoActor } from './photos';
 import { Walkthrough } from './walkthrough';
 import './style.css';
 
@@ -17,7 +19,7 @@ async function request(active: string, path: string, method = 'GET', body?: obje
   return result;
 }
 
-type Modal = { kind: 'add' | 'group' | 'member' | 'manage' | 'pick-group' } | { kind: 'edit' | 'delete'; goal: Goal } | { kind: 'checkin'; group: Group; goal?: Goal };
+type Modal = { kind: 'add' | 'group' | 'member' | 'manage' | 'pick-group' | 'profile' } | { kind: 'edit' | 'delete'; goal: Goal } | { kind: 'checkin'; group: Group; goal?: Goal };
 const groupTabs = [
   { id: 'goals', label: 'Goals', Icon: NotebookPen },
   { id: 'checkins', label: 'Check-ins', Icon: Activity },
@@ -30,7 +32,15 @@ function App() {
   const [loadingError, setLoadingError] = useState('');
   const [error, setError] = useState('');
   const [view, setView] = useState(readView);
-  const { active, location, year, tab } = view;
+  const [auth, setAuth] = useState<Auth>();
+  const [signInOpen, setSignInOpen] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
+  const [authError, setAuthError] = useState(() => {
+    const outcome = new URLSearchParams(window.location.search).get('auth');
+    return outcome === 'failed' ? 'Sign-in failed. Try again.' : outcome === 'unavailable' ? 'Provider unavailable.' : '';
+  });
+  const { location, year, tab } = view;
+  const active = auth?.user?.id ?? view.active;
   const state = snapshot?.active === active ? snapshot.state : undefined;
   const isFeed = location === 'feed';
   const activeRef = useRef(active);
@@ -46,30 +56,49 @@ function App() {
   const nav = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
+    const url = new URL(window.location.href);
+    if (url.searchParams.has('auth')) {
+      url.searchParams.delete('auth');
+      window.history.replaceState(null, '', url);
+    }
+  }, []);
+  useEffect(() => {
+    let cancelled = false;
+    setLoadingError('');
+    authRequest('me').then((result) => {
+      if (cancelled) return;
+      activeRef.current = result.user?.id ?? readView().active;
+      setAuth(result);
+    }).catch(() => { if (!cancelled) setLoadingError('Could not load GoalRats.'); });
+    return () => { cancelled = true; };
+  }, [reload]);
+  useEffect(() => {
+    if (!auth) return;
     const controller = new AbortController();
     setLoadingError('');
     request(active, '/state', 'GET', undefined, controller.signal).then((result) => {
       if (controller.signal.aborted || activeRef.current !== active) return;
-      const validActive = result.members.some((member) => member.id === active) ? active : 'yuki';
+      const validActive = auth.user?.id ?? (result.members.some((member) => member.id === active && !member.signedInOnly) ? active : 'yuki');
       setSnapshot({ active: validActive, state: result });
       if (validActive !== active) {
         activeRef.current = validActive;
         setView((previous) => ({ ...previous, active: validActive }));
       }
     }).catch(() => {
-      if (!controller.signal.aborted) setLoadingError('Could not open GoalRats. Please try again.');
+      if (!controller.signal.aborted) setLoadingError('Could not load GoalRats.');
     });
     return () => controller.abort();
-  }, [active, reload]);
+  }, [active, auth, reload]);
   useEffect(() => storeView(view, 'replace'), [view]);
   useEffect(() => {
     const onPop = () => {
       const next = readView();
-      activeRef.current = next.active;
+      activeRef.current = auth?.user?.id ?? next.active;
       setView(next);
       storeView(next, 'none');
       resetFilters();
       setModal(undefined);
+      setSignInOpen(false);
       setWalk(false);
       setRollover(undefined);
       setToast(undefined);
@@ -85,7 +114,7 @@ function App() {
       window.removeEventListener('popstate', onPop);
       document.removeEventListener('pointerdown', closeMenus);
     };
-  }, []);
+  }, [auth?.user?.id]);
   useEffect(() => {
     const rail = nav.current;
     const tab = rail?.querySelector<HTMLElement>('[aria-current="page"]');
@@ -122,13 +151,13 @@ function App() {
     setError('');
   }
   function changeView(next: View) {
-    activeRef.current = next.active;
+    activeRef.current = auth?.user?.id ?? next.active;
     storeView(next, 'push');
     setView(next);
   }
-  function navigate(next: string, nextActive = active, nextTab: GroupTab = 'goals') {
-    if (location !== next || active !== nextActive || tab !== nextTab) {
-      const available = state?.goals.filter((goal) => next === 'home' ? goal.authorId === nextActive : goal.groupId === next).map((goal) => goal.year);
+  function navigate(next: string, nextActive = view.active, nextTab: GroupTab = 'goals') {
+    if (location !== next || view.active !== nextActive || tab !== nextTab) {
+      const available = state?.goals.filter((goal) => next === 'home' ? goal.authorId === (auth?.user?.id ?? nextActive) : goal.groupId === next).map((goal) => goal.year);
       changeView({ location: next, active: nextActive, year: location === next ? year : yearFor(next, available), tab: nextTab });
       setToast(undefined);
     }
@@ -141,10 +170,37 @@ function App() {
   const goalSaved = (count: number, savedYear: number, edited: boolean) =>
     setToast({ text: edited ? 'Goal saved.' : count === 1 ? 'Goal added.' : `${count} goals added.`, year: year && year !== savedYear ? savedYear : undefined });
   async function join(group: Group) {
+    if (group.accountOwned && !auth?.user) {
+      setAuthError('');
+      setSignInOpen(true);
+      return;
+    }
     if (await action(`/groups/${group.id}/join`, 'POST', { memberId: active })) setToast({ text: `Joined ${group.name}.` });
   }
 
-  if (!state) return <main className="loading"><NotebookPen size={40} /><h1>GoalRats</h1><p>{loadingError || 'Opening your notebook…'}</p>{loadingError && <button className="button primary" onClick={() => setReload(reload + 1)}>Try again</button>}</main>;
+  function switchSession(next: Auth) {
+    activeRef.current = next.user?.id ?? view.active;
+    setSnapshot(undefined);
+    setAuth(next);
+    setView({ ...view, location: 'home', year: yearFor('home'), tab: 'goals' });
+    setModal(undefined);
+    setSignInOpen(false);
+    setWalk(false);
+    setRollover(undefined);
+    setToast(undefined);
+    setAuthError('');
+    resetFilters();
+  }
+
+  async function signOut() {
+    setSigningOut(true);
+    setAuthError('');
+    try { switchSession(await authRequest('logout', 'POST')); }
+    catch { setAuthError('Could not sign out. Try again.'); }
+    finally { setSigningOut(false); }
+  }
+
+  if (!state || !auth) return <main className="loading"><NotebookPen size={40} /><h1>GoalRats</h1><p>{loadingError || 'Loading…'}</p>{loadingError && <button className="button primary" onClick={() => setReload(reload + 1)}>Try again</button>}</main>;
   const current = state.members.find((member) => member.id === active) ?? state.members[0];
   const group = state.groups.find((item) => item.id === location);
   const unavailable = !group && !isFeed && location !== 'home';
@@ -174,58 +230,59 @@ function App() {
     onEdit={() => setModal({ kind: 'edit', goal })} onDelete={() => { setError(''); setModal({ kind: 'delete', goal }); }} />;
   };
 
-  return <>
+  return <PhotoActor.Provider value={auth.user ? '' : active}>
     <div className="app-shell" inert={walk}>
       <aside className="sidebar">
         <button className="brand" onClick={() => navigate('home')}><span className="brand-icon"><BookOpen size={23} /></span><strong>GoalRats</strong></button>
         <nav aria-label="Notebook navigation">
-          <div className="nav-label">YOUR NOTEBOOK</div>
           <div className="nav-rail" ref={nav}>
           <button className={`nav-item ${location === 'home' ? 'active' : ''}`} aria-current={location === 'home' ? 'page' : undefined} onClick={() => navigate('home')}><NotebookPen size={18} /> My Goals</button>
           <button className={`nav-item ${isFeed ? 'active' : ''}`} aria-current={isFeed ? 'page' : undefined} onClick={() => navigate('feed')}><Newspaper size={18} /> Social Feed</button>
-          <div className="nav-label group-label">YOUR GROUPS</div>
-          {myGroups.map((item) => <button key={item.id} className={`nav-item ${group?.id === item.id ? 'active' : ''}`} aria-current={group?.id === item.id ? 'page' : undefined} onClick={() => navigate(item.id)}><GroupIcon icon={item.emoji} />{item.name}</button>)}
+          {myGroups.length > 0 && <div className="nav-label group-label">Your groups</div>}
+          {myGroups.map((item) => <button key={item.id} className={`nav-item ${group?.id === item.id ? 'active' : ''}`} aria-current={group?.id === item.id ? 'page' : undefined} onClick={() => navigate(item.id)}><GroupPicture group={item} />{item.name}</button>)}
           </div>
           <button className="nav-item new-group" aria-label="New Group" onClick={() => setModal({ kind: 'group' })}><Plus size={17} /><span>New Group</span></button>
         </nav>
-        <div className="sidebar-note"><Sparkles size={18} /><p>Small wishes,<br /> good company.</p></div>
       </aside>
       <main className="main">
         <header className="topbar">
-          <p>{group ? <Users size={16} /> : <BookOpen size={16} />} <span>{group ? 'Friend Groups' : 'Your notebook'}</span><span className="crumb-separator">/</span><strong>{group?.name ?? (isFeed ? 'Social Feed' : unavailable ? 'Group unavailable' : 'My Goals')}</strong></p>
-          <label className="switcher"><span>Acting as</span><Avatar member={current} /><strong>{current.name}</strong><ChevronDown size={14} /><select id="acting-as" name="as" aria-label="Acting as" value={active} onChange={(e) => navigate(isFeed ? 'feed' : 'home', e.target.value)}>{state.members.map((member) => <option key={member.id} value={member.id}>{member.name}</option>)}</select></label>
+          {isFeed && <strong className="feed-crumb">Social Feed</strong>}
+          <div className="account-controls">{auth.user
+            ? <><button className="account-pill" aria-label="Edit profile photo" title={auth.user.name} onClick={() => setModal({ kind: 'profile' })}><Avatar member={current} /><span className="provider-badge" title={auth.user.provider === 'google' ? 'Google' : 'LinkedIn'}><ProviderIcon provider={auth.user.provider} /></span><strong>{auth.user.name}</strong>{auth.user.preview && <small>Preview</small>}</button><button className="button outline" disabled={signingOut} onClick={() => void signOut()}>Sign out</button></>
+            : <><label className="switcher"><span>Acting as</span><Avatar member={current} /><strong>{current.name}</strong><ChevronDown size={14} /><select id="acting-as" name="as" aria-label="Acting as" value={active} onChange={(e) => navigate(isFeed ? 'feed' : 'home', e.target.value)}>{state.members.filter((member) => !member.signedInOnly).map((member) => <option key={member.id} value={member.id}>{member.name}</option>)}</select></label><button className="icon-button" aria-label="Edit profile photo" onClick={() => setModal({ kind: 'profile' })}><Camera size={17} /></button><button className="button outline" onClick={() => { setAuthError(''); setSignInOpen(true); }}>Sign in</button></>}
+          </div>
         </header>
         <div className="page">
           {error && modal?.kind !== 'delete' && <p role="alert" className="error">{error}</p>}
-          {unavailable ? <div className="empty"><BookOpen size={28} /><h1>Group unavailable</h1><p>This notebook may be private or no longer exist.</p><button className="button outline" onClick={() => navigate('feed')}>Browse the Social Feed</button></div>
+          {authError && <p role="alert" className="error">{authError}</p>}
+          {unavailable ? <div className="empty"><BookOpen size={28} /><h1>Group unavailable</h1><button className="button outline" onClick={() => navigate('feed')}>Browse Social Feed</button></div>
           : isFeed ? <>
             <div className="feed-composer">
               <button className="button primary" disabled={!myGroups.length} onClick={() => setModal({ kind: 'pick-group' })}><Plus size={18} /> Log Check-in</button>
             </div>
             <section className="discover" aria-labelledby="discover-title">
-              <div className="section-heading"><div><h2 id="discover-title">Discover Public Groups</h2><p>Find friends working toward something you’d like to try.</p></div></div>
+              <div className="section-heading"><h2 id="discover-title">Discover Public Groups</h2></div>
               {discover.length ? <div className="discover-grid">{discover.map((item) => {
                 const count = state.goals.filter((goal) => goal.groupId === item.id).length;
                 return <article className="discover-card" key={item.id}>
                   <VisibilityBadge visibility={item.visibility} />
-                  <h3><button className="discover-link" onClick={() => navigate(item.id)}><GroupIcon icon={item.emoji} /> {item.name}</button></h3>
+                  <h3><button className="discover-link" onClick={() => navigate(item.id)}><GroupPicture group={item} /> {item.name}</button></h3>
                   <p>{item.memberIds.length} {item.memberIds.length === 1 ? 'member' : 'members'} · {count} {count === 1 ? 'goal' : 'goals'}</p>
                   <button className="button outline small" disabled={busy} aria-label={`Join ${item.name}`} onClick={() => void join(item)}>Join</button>
                 </article>;
-              })}</div> : <p className="activity-hint">No new public groups to discover right now.</p>}
+              })}</div> : <p className="activity-hint">No new public groups.</p>}
             </section>
             <CheckinFeed key={active} checkins={state.checkins} members={state.members} goals={state.goals} active={active} mutate={mutate} onLog={() => setModal({ kind: 'pick-group' })} social={{
               groups: state.groups, busy,
               groupUrl: (item) => viewUrl({ ...view, location: item.id, tab: 'checkins', year: yearFor(item.id) }).href,
-              onGroup: (item) => navigate(item.id, active, 'checkins'),
+              onGroup: (item) => navigate(item.id, view.active, 'checkins'),
               onJoin: (item) => void join(item),
             }} />
           </> : <>
           <section className={`hero ${group ? 'group-hero' : ''}`}>
             <div className="hero-copy">
-              <p className="eyebrow">{group ? <><GroupIcon icon={group.emoji} /> FRIEND GROUP</> : <><span className="eyebrow-line" /> YOUR PERSONAL NOTEBOOK</>}</p>
-              <h1>{group?.name ?? 'My Goals'}<span>.</span></h1>
-              <p>{group ? group.description || 'A shared notebook for your friend group.' : 'All the little (and big) things you’re working toward, across every friend group.'}</p>
+              <h1>{group?.imageUrl && <GroupPicture group={group} />}{group?.name ?? 'My Goals'}</h1>
+              {group?.description && <p>{group.description}</p>}
               {group && <div className="group-people"><VisibilityBadge visibility={group.visibility} /><AvatarStack members={members} /><span>{members.length} {members.length === 1 ? 'friend' : 'friends'}</span>{joined && <><button className="button outline small" onClick={() => setModal({ kind: 'member' })}><Plus size={15} /> Add Member</button><button className="button outline small" onClick={() => setModal({ kind: 'manage' })}><Settings2 size={15} /> Manage group</button></>}</div>}
               {(!group || joined) && <ActivitySummary checkins={myCheckins} />}
             </div>
@@ -235,7 +292,7 @@ function App() {
               {(!group || tab === 'goals') && <button className="button primary" onClick={() => setModal({ kind: 'add' })} disabled={!group && !myGroups.length}><Plus size={19} /> Add Goal</button>}
             </div>}
           </section>
-          {group && !joined && <section className="join-banner"><p>Take a look around this public notebook, or join to take part.</p><button className="button primary" disabled={busy} onClick={() => void join(group)}>Join group to share your goals &amp; check in</button></section>}
+          {group && !joined && <section className="join-banner"><button className="button primary" disabled={busy} onClick={() => void join(group)}>{group.accountOwned && !auth.user ? 'Sign in to join' : 'Join group'}</button></section>}
           {!group && <section className="stats" aria-label="Goal summary">
             <Stat icon={Target} label="Total goals" value={String(filtered.length)} tone="terracotta" />
             <Stat icon={Check} label="Achieved" value={String(achieved)} tone="sage" />
@@ -250,7 +307,7 @@ function App() {
           {group && tab === 'checkins' && <CheckinFeed key={group.id} checkins={groupCheckins} members={members} goals={groupGoals} active={active} mutate={mutate} onLog={() => setModal({ kind: 'checkin', group })} />}
           {group && tab === 'leaderboard' && <Leaderboard members={members} goals={groupGoals} checkins={groupCheckins} />}
           {(!group || tab === 'goals') && <section className="goals-section" aria-label={group ? 'Group goals' : 'Your goals'}>
-            <div className="section-heading"><div><h2>{group ? 'The goal sheets' : 'Your goal list'}</h2><p>{group ? 'A little piece of paper for everyone’s plans.' : 'One small step at a time.'}</p></div><span className="section-count">{filtered.length} {filtered.length === 1 ? 'goal' : 'goals'}</span></div>
+            <div className="section-heading"><span className="section-count">{filtered.length} {filtered.length === 1 ? 'goal' : 'goals'}</span></div>
             <div className="filters">
               <label><CalendarDays size={16} /><select id="year-filter" name="year" aria-label="Year" value={year} onChange={(e) => setYear(Number(e.target.value))}>{years.map((item) => <option key={item}>{item}</option>)}{!group && <option value={0}>All years</option>}</select><ChevronDown size={13} /></label>
               <label>{group ? <Users size={16} /> : <LayoutGrid size={16} />}
@@ -260,7 +317,7 @@ function App() {
               <label><Circle size={15} /><select id="status-filter" name="status" aria-label="Status" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}><option value="">All statuses</option>{Object.entries(statuses).map(([item, label]) => <option key={item} value={item}>{label}</option>)}</select><ChevronDown size={13} /></label>
               <label><Compass size={16} /><select id="category-filter" name="category" aria-label="Category" value={categoryFilter} onChange={(e) => setCategoryFilter(e.target.value)}><option value="">All categories</option>{categories.map((item) => <option key={item}>{item}</option>)}</select><ChevronDown size={13} /></label>
             </div>
-            {filtered.length === 0 && <div className="empty"><BookOpen size={28} /><h3>No goals on this page yet.</h3><p>Try a different filter{(!group || joined) && ', or write something new'}.</p>{(group ? joined : myGroups.length > 0) && <button className="button outline" onClick={() => setModal({ kind: 'add' })}><Plus size={17} /> Add a goal</button>}</div>}
+            {filtered.length === 0 && <div className="empty"><BookOpen size={28} /><h3>{matching.length ? 'No goals match these filters.' : 'No goals for this year.'}</h3>{(group ? joined : myGroups.length > 0) && <button className="button outline" onClick={() => setModal({ kind: 'add' })}><Plus size={17} /> Add a goal</button>}</div>}
             {!group ? <div className="goal-grid">{filtered.map(renderCard)}</div>
               : <div className="member-sheets">{members.map((member) => {
                 const goals = filtered.filter((item) => item.authorId === member.id);
@@ -268,26 +325,27 @@ function App() {
               })}</div>}
           </section>}
           </>}
-          <footer>Made for wishes worth sharing.<Sparkles size={14} /></footer>
         </div>
       </main>
     </div>
+    {signInOpen && <SignInDialog providers={auth.providers} onClose={() => setSignInOpen(false)} onSignIn={switchSession} />}
+    {modal?.kind === 'profile' && <ProfileDialog member={current} mutate={mutate} onClose={() => setModal(undefined)} />}
     {(modal?.kind === 'add' || modal?.kind === 'edit') && <GoalForm active={active} state={state} group={group} year={year || 2026} goal={modal.kind === 'edit' ? modal.goal : undefined} mutate={mutate} onSaved={goalSaved} onClose={() => setModal(undefined)} />}
     {(modal?.kind === 'group' || modal?.kind === 'member') && <GroupForm state={state} active={active} group={modal.kind === 'member' ? group : undefined} mutate={mutate} onCreated={navigate} onClose={() => setModal(undefined)} />}
     {modal?.kind === 'delete' && <Dialog title="Delete this goal?" onClose={() => { setError(''); setModal(undefined); }}>
-      <p>“{modal.goal.title}” will be removed from the notebook.</p>
+      <p>“{modal.goal.title}” will be permanently deleted.</p>
       {error && <p role="alert" className="error">{error}</p>}
       <div className="dialog-actions"><button className="button outline" onClick={() => { setError(''); setModal(undefined); }}>Cancel</button><button className="button primary" disabled={busy} onClick={async () => { if (await action(`/goals/${modal.goal.id}`, 'DELETE')) setModal(undefined); }}>Delete goal</button></div>
     </Dialog>}
     {modal?.kind === 'manage' && group && <ManageGroup group={group} state={state} active={active} mutate={mutate} onClose={() => setModal(undefined)} onDeleted={() => navigate('home')} />}
-    {modal?.kind === 'pick-group' && <Dialog title="Choose a group to check in with" onClose={() => setModal(undefined)}>
-      <div className="checkin-group-picker">{myGroups.map((item) => <button key={item.id} className="button outline" onClick={() => setModal({ kind: 'checkin', group: item })}><GroupIcon icon={item.emoji} /> {item.name}</button>)}</div>
+    {modal?.kind === 'pick-group' && <Dialog title="Choose a group" onClose={() => setModal(undefined)}>
+      <div className="checkin-group-picker">{myGroups.map((item) => <button key={item.id} className="button outline" onClick={() => setModal({ kind: 'checkin', group: item })}><GroupPicture group={item} /> {item.name}</button>)}</div>
     </Dialog>}
     {modal?.kind === 'checkin' && <CheckinForm key={modal.group.id} group={modal.group} active={active} goals={state.goals.filter((item) => item.groupId === modal.group.id && item.authorId === active)} goal={modal.goal}
       mutate={mutate} onClose={() => setModal(undefined)} onSaved={() => {
         const target = modal.group.id;
         resetFilters();
-        if (!isFeed) navigate(target, active, 'checkins');
+        if (!isFeed) navigate(target, view.active, 'checkins');
         setModal(undefined);
         setToast({ text: 'Check-in posted.' });
       }} />}
@@ -300,7 +358,7 @@ function App() {
     <div className="toast-region" aria-live="polite">{toast && !walk && <div className="toast"><Check size={18} /><span>{toast.text}</span>
       {toast.year && <button className="button outline small" onClick={() => { setYear(toast.year!); resetFilters(); setToast(undefined); }}>View {toast.year}</button>}
       <button className="icon-button" aria-label="Dismiss confirmation" onClick={() => setToast(undefined)}><X size={17} /></button></div>}</div>
-  </>;
+  </PhotoActor.Provider>;
 }
 
 function Stat({ icon: Icon, label, value, tone }: { icon: typeof Target; label: string; value: string; tone: string }) {

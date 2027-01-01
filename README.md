@@ -22,6 +22,19 @@ Open http://localhost:3000. The Express server serves both the frontend and API 
 - Choose **Public** or **Private** when creating a group or in **Manage group**. In the acting-as view, public groups can be read and joined by any demo member; private groups are only shown to their members. Legacy groups without a visibility setting stay private.
 - Photos (JPG, PNG, GIF, or WebP up to 5 MB) are stored separately in `data/uploads/`. The first startup on an older data file adds example check-ins for its existing demo groups without replacing goals.
 
-This is a shared demo, not an authenticated private workspace. Anyone who can access the app can switch members and edit demo data. Only upload photos you are comfortable sharing with everyone who has access to the app.
+## Sign in
+
+For live OAuth, register the following callback URLs using the public GoalRats origin:
+
+| Provider | Environment variables | Callback path |
+| --- | --- | --- |
+| Google | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | `/auth/google/callback` |
+| LinkedIn | `LINKEDIN_CLIENT_ID`, `LINKEDIN_CLIENT_SECRET` | `/auth/linkedin/callback` |
+
+Enable **Sign In with LinkedIn using OpenID Connect** in the LinkedIn developer portal. In production, set `APP_BASE_URL` to the canonical HTTPS origin and keep the app behind its trusted reverse proxy. Keep the state file, its adjacent `.auth` file (which contains the session signing secret), and the `uploads/` directory on private persistent storage. Sign-in sessions last up to 30 days and can be revoked by signing out.
+
+If a provider's credentials are missing, its button opens a local preview form, not the provider's website. Use a test name and email. Preview accounts are tied to the browser and cannot claim a provider identity or an existing demo member. The **Acting as** menu remains available while signed out: anyone with access can switch between legacy demo members and edit demo data. New groups created while signed in require an account to participate; their photos follow group visibility. Sign-in does not automatically link a new account to old demo groups.
+
+To add a profile photo, select the account pill or camera button. Add or remove a group photo in **New Group** or **Manage group**. Uploads accept JPG, PNG, GIF, or WebP up to 5 MB.
 
 Run `npm test` for the Quick List parser and server tests. The build also runs `npm run typecheck`.

@@ -30,6 +30,161 @@ async function setup(t, existing) {
   return { call, file, url };
 }
 
+const photo = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg==';
+function cookie(response, name) {
+  return response.headers.getSetCookie().find((value) => value.startsWith(`${name}=`))?.split(';')[0];
+}
+
+function providerEnv(t, values = {}) {
+  const keys = ['GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET', 'LINKEDIN_CLIENT_ID', 'LINKEDIN_CLIENT_SECRET', 'APP_BASE_URL'];
+  const old = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
+  const set = (env) => {
+    for (const key of keys) {
+      if (env[key] === undefined) delete process.env[key];
+      else process.env[key] = env[key];
+    }
+  };
+  set(values);
+  t.after(() => set(old));
+}
+
+test('Preview sign-in is browser-scoped; sessions persist and sign-out revokes them', async (t) => {
+  providerEnv(t);
+  const { url, file } = await setup(t);
+  const me = (headers) => fetch(`${url}/api/auth/me`, { headers }).then((res) => res.json());
+  const demo = (body, headers) => fetch(`${url}/api/auth/demo-signin`, { method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body) });
+  assert.deepEqual(await me(), { user: null, providers: { google: false, linkedin: false } });
+  const details = { provider: 'google', name: 'Preview User', email: 'preview@example.test', photo };
+  assert.equal((await demo({})).status, 400);
+  assert.equal((await demo({ ...details, provider: 'invalid' })).status, 400);
+  assert.equal((await demo({ ...details, photo: 'wrong' })).status, 400);
+  assert.equal((await demo(details, { Origin: 'https://other.example' })).status, 403);
+  const signed = await demo(details);
+  assert.equal(signed.status, 200);
+  const { user } = await signed.json();
+  assert.equal(user.preview, true);
+  const session = cookie(signed, 'goalrats_session');
+  const browser = cookie(signed, 'goalrats_preview');
+  assert.match(signed.headers.getSetCookie().find((item) => item.startsWith('goalrats_session=')), /HttpOnly; SameSite=Lax/i);
+  assert.deepEqual((await me({ Cookie: session })).user, user);
+  assert.equal((await me({ Cookie: `${session}x` })).user, null);
+  const headers = { Cookie: session, 'X-Wishbook-Member': 'yuki' };
+  const saved = await fetch(`${url}/api/state`, { headers }).then((res) => res.json());
+  const member = saved.members.find(({ id }) => id === user.id);
+  assert.match(member.avatarUrl, /^\/uploads\//);
+  assert.equal(member.account, undefined);
+  assert.equal((await fetch(url + member.avatarUrl, { headers })).status, 200);
+  assert.equal((await fetch(url + member.avatarUrl)).status, 404);
+  assert.equal((await fetch(`${url}/api/state`, { headers: { 'X-Wishbook-Member': user.id } })).status, 401);
+  const restored = createApp(file).listen(0, '127.0.0.1');
+  await once(restored, 'listening');
+  try {
+    const result = await fetch(`http://127.0.0.1:${restored.address().port}/api/auth/me`, { headers }).then((res) => res.json());
+    assert.deepEqual(result.user, user);
+  } finally { await new Promise((resolve) => restored.close(resolve)); }
+  const signout = await fetch(`${url}/api/auth/logout`, { method: 'POST', headers });
+  assert.equal(signout.status, 200);
+  assert.equal((await signout.json()).user, null);
+  assert.equal((await me(headers)).user, null);
+  const same = await demo({ ...details, photo: undefined }, { Cookie: browser });
+  assert.equal((await same.json()).user.id, user.id);
+  const other = await demo({ ...details, photo: undefined });
+  assert.notEqual((await other.json()).user.id, user.id);
+});
+
+test('Configured Google and LinkedIn exchange a valid callback and store the provider profile photo', async (t) => {
+  providerEnv(t, { GOOGLE_CLIENT_ID: 'test-google', GOOGLE_CLIENT_SECRET: 'fake-google', LINKEDIN_CLIENT_ID: 'test-linkedin',
+    LINKEDIN_CLIENT_SECRET: 'fake-linkedin', APP_BASE_URL: 'https://goals.example.test' });
+  const { url } = await setup(t);
+  const realFetch = globalThis.fetch;
+  const exchanges = [];
+  t.mock.method(globalThis, 'fetch', (input, options) => {
+    if (input.startsWith(url)) return realFetch(input, options);
+    if (input.endsWith('token') || input.endsWith('accessToken')) {
+      exchanges.push(options.body);
+      return Promise.resolve(Response.json({ access_token: 'fixture-token' }));
+    }
+    assert.match(input, /userinfo$/);
+    assert.equal(options.headers.Authorization, 'Bearer fixture-token');
+    return Promise.resolve(Response.json({ sub: 'same-sub', name: 'OAuth User', picture: 'https://images.example.test/profile.png' }));
+  });
+  const providerIds = [];
+  for (const provider of ['google', 'linkedin']) {
+    const callback = `/auth/${provider}/callback`;
+    const denied = await fetch(`${url}/api/auth/demo-signin`, { method: 'POST',
+      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ provider, name: 'OAuth User', email: 'preview@example.test' }) });
+    assert.equal(denied.status, 403);
+    const start = await fetch(`${url}/auth/${provider}`, { redirect: 'manual' });
+    const target = new URL(start.headers.get('location'));
+    assert.equal(target.hostname, provider === 'google' ? 'accounts.google.com' : 'www.linkedin.com');
+    assert.equal(target.searchParams.get('redirect_uri'), `https://goals.example.test${callback}`);
+    assert.ok(target.searchParams.get('state'));
+    assert.match(start.headers.getSetCookie()[0], /HttpOnly; Secure; SameSite=Lax/i);
+    const headers = { Cookie: cookie(start, 'goalrats_oauth') };
+    const invalid = await fetch(`${url}${callback}?code=fixture&state=invalid`, { headers, redirect: 'manual' });
+    assert.equal(invalid.headers.get('location'), '/?auth=failed');
+    const signed = await fetch(`${url}${callback}?code=fixture&state=${target.searchParams.get('state')}`, { headers, redirect: 'manual' });
+    assert.equal(signed.headers.get('location'), '/?group=home');
+    const exchange = exchanges.at(-1);
+    assert.equal(exchange.get('code'), 'fixture');
+    assert.equal(Boolean(exchange.get('code_verifier')), provider === 'google');
+    const session = { Cookie: cookie(signed, 'goalrats_session') };
+    const { user, providers } = await fetch(`${url}/api/auth/me`, { headers: session }).then((res) => res.json());
+    assert.deepEqual(providers, { google: true, linkedin: true });
+    assert.equal(user.provider, provider);
+    assert.equal(user.preview, false);
+    const state = await fetch(`${url}/api/state`, { headers: session }).then((res) => res.json());
+    assert.equal(state.members.find((member) => member.id === user.id).avatarUrl, 'https://images.example.test/profile.png');
+    const privateGroup = await fetch(`${url}/api/groups`, { method: 'POST', headers: { ...session, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Account notebook', photo }) }).then((res) => res.json());
+    const group = privateGroup.groups.at(-1);
+    assert.deepEqual(group.memberIds, [user.id]);
+    assert.equal((await fetch(url + group.imageUrl)).status, 404);
+    assert.equal((await fetch(url + group.imageUrl, { headers: session })).status, 200);
+    providerIds.push(user.id);
+  }
+  assert.equal(exchanges.length, 2);
+  assert.notEqual(...providerIds);
+});
+
+test('Profile and group photos validate, persist, replace and remove without changing goals', async (t) => {
+  const { call, file, url } = await setup(t);
+  const [, initial] = await call('/state');
+  assert.equal((await call('/profile', 'PATCH', {}))[0], 400);
+  assert.equal((await call('/profile', 'PATCH', { photo: 'bad' }))[0], 400);
+  const [, profile] = await call('/profile', 'PATCH', { photo });
+  const avatarOf = (state) => state.members.find(({ id }) => id === 'yuki').avatarUrl;
+  assert.match(avatarOf(profile), /^\/uploads\//);
+  assert.equal((await fetch(url + avatarOf(profile))).status, 200);
+  const [, changed] = await call('/profile', 'PATCH', { photo });
+  assert.notEqual(avatarOf(changed), avatarOf(profile));
+  assert.equal((await fetch(url + avatarOf(profile))).status, 404);
+  const [, cleared] = await call('/profile', 'PATCH', { photo: null });
+  assert.equal(avatarOf(cleared), undefined);
+  assert.equal((await call('/groups', 'POST', { name: 'Invalid photo', photo: 'bad' }))[0], 400);
+  const [, created] = await call('/groups', 'POST', { name: 'Photo group', photo });
+  const group = created.groups.at(-1);
+  assert.match(group.imageUrl, /^\/uploads\//);
+  assert.equal((await fetch(url + group.imageUrl)).status, 200);
+  assert.equal((await fetch(`${url}${group.imageUrl}?as=maya`)).status, 404);
+  const path = `/groups/${group.id}`;
+  assert.equal((await call(path, 'PATCH', { name: group.name, photo: 'bad' }))[0], 400);
+  const [, publicState] = await call(path, 'PATCH', { name: group.name, visibility: 'public' });
+  assert.equal(publicState.groups.at(-1).imageUrl, group.imageUrl);
+  assert.equal((await fetch(`${url}${group.imageUrl}?as=maya`)).status, 200);
+  const [, removed] = await call(path, 'PATCH', { name: group.name, photo: null });
+  assert.equal(removed.groups.at(-1).imageUrl, undefined);
+  assert.equal((await fetch(url + group.imageUrl)).status, 404);
+  const [, updated] = await call(path, 'PATCH', { name: group.name, photo });
+  const updatedPhoto = updated.groups.at(-1).imageUrl;
+  assert.equal(JSON.parse(await readFile(file, 'utf8')).groups.at(-1).imageUrl, updatedPhoto);
+  const [, deleted] = await call(path, 'DELETE');
+  assert.equal((await fetch(url + updatedPhoto)).status, 404);
+  assert.deepEqual(deleted.goals, initial.goals);
+  assert.deepEqual(deleted.checkins, initial.checkins);
+});
+
 test('Quick List keeps Unicode goals and removes pasted bullets, numbering and blank lines', () => {
   assert.deepEqual(parseQuickList(' • Fazer uma trilha\r\n\r\n2. 美術館へ行く\r\n- Bake bread\nWithout a bullet\n*'), [
     'Fazer uma trilha', '美術館へ行く', 'Bake bread', 'Without a bullet',

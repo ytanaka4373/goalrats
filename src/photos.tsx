@@ -1,0 +1,71 @@
+import { createContext, useContext, useEffect, useId, useRef, useState } from 'react';
+import { ImagePlus } from 'lucide-react';
+
+export const PhotoActor = createContext('');
+export const maxPhoto = 5 * 1024 * 1024;
+export const photoTypes = ['image/jpeg', 'image/png', 'image/gif', 'image/webp'];
+const photoError = 'Choose a JPG, PNG, GIF, or WebP photo up to 5 MB.';
+
+export function photoData(file: File) {
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(new Error('Could not read the photo.'));
+    reader.readAsDataURL(file);
+  });
+}
+
+export function photoPayload(photo: File | null | undefined) {
+  return photo ? photoData(photo) : photo;
+}
+
+export function usePhotoUrl(url?: string) {
+  const actor = useContext(PhotoActor);
+  return url?.startsWith('/uploads/') && actor ? `${url}?as=${encodeURIComponent(actor)}` : url;
+}
+
+export function PhotoField({ label, current, photo, onChange }: {
+  label: string; current?: string; photo?: File | null; onChange: (next: File | null | undefined) => void;
+}) {
+  const id = useId();
+  const input = useRef<HTMLInputElement>(null);
+  const [preview, setPreview] = useState('');
+  const [error, setError] = useState('');
+  const stored = usePhotoUrl(current);
+  useEffect(() => {
+    if (!photo) { setPreview(''); return; }
+    const url = URL.createObjectURL(photo);
+    setPreview(url);
+    return () => URL.revokeObjectURL(url);
+  }, [photo]);
+  const displayed = photo === null ? undefined : photo ? preview : stored;
+  return <div className="photo-field">
+    <label htmlFor={id}>{label}</label>
+    <div className="photo-input">
+      {displayed && <img src={displayed} alt={`${label} preview`} referrerPolicy="no-referrer" onError={photo ? () => {
+        setError('Could not open the photo.');
+        onChange(undefined);
+        if (input.current) input.current.value = '';
+      } : undefined} />}
+      <label className="checkin-upload"><ImagePlus size={16} /><span>{displayed ? 'Change photo' : 'Choose photo'}</span>
+        <input ref={input} id={id} name="photo" type="file" accept={photoTypes.join(',')} aria-label={label} onChange={(event) => {
+          const file = event.target.files?.[0];
+          if (!file) return;
+          if (!photoTypes.includes(file.type) || !file.size || file.size > maxPhoto) {
+            setError(photoError);
+            event.target.value = '';
+            return;
+          }
+          setError('');
+          onChange(file);
+        }} />
+      </label>
+      {(photo || (current && photo !== null)) && <button type="button" className="button outline small" onClick={() => {
+        onChange(current ? null : undefined);
+        setError('');
+        if (input.current) input.current.value = '';
+      }}>Remove photo</button>}
+    </div>
+    {error && <p className="error" role="alert">{error}</p>}
+  </div>;
+}

@@ -159,22 +159,20 @@ export function Walkthrough({ group, members, goals, allGoals, year, mutate, onC
   }
 
   return <section className="walkthrough" role="dialog" aria-modal="true" aria-labelledby="walk-heading">
-    <header className="walk-top"><div className="eyebrow"><Sparkles size={16} /> YEAR-END WALKTHROUGH</div>
+    <header className="walk-top"><strong>Year-End Walkthrough</strong>
       <button className="button outline" disabled={saving} onClick={() => void exit()}><X size={17} /> Exit</button>
     </header>
     <div className="walk-scroll" ref={scroll}><div className="walk-content">
       {stage === 'intro' && <div className="intro-paper">
         <div className="walk-emblem"><GroupIcon icon={group.emoji} size={30} /></div>
-        <p className="eyebrow">{group.name} · {year}</p>
-        <h1 id="walk-heading" tabIndex={-1} ref={heading}>Let’s unfold the year.</h1>
-        <p>Take turns opening everyone’s goals. Celebrate the wins, share the stories, and carry a few wishes forward.</p>
+        <h1 id="walk-heading" tabIndex={-1} ref={heading}>{group.name} · {year}</h1>
         <div className="walk-people"><AvatarStack members={members} /><span>{members.length} friends · {goals.length} goals</span></div>
         <div className="segmented walk-segment">
           <button aria-pressed={!shuffle} onClick={() => setShuffle(false)}><Users size={16} /> Person by Person</button>
           <button aria-pressed={shuffle} onClick={() => setShuffle(true)}><Shuffle size={16} /> Shuffle Order</button>
         </div>
         {goals.length ? <button className="button primary" onClick={begin}>Begin Walkthrough <ArrowRight size={17} /></button>
-          : <><button className="button primary" onClick={onAddGoal}><Plus size={17} /> Add a goal</button><p className="field-hint">Write a goal for {year} to start the walkthrough.</p></>}
+          : <button className="button primary" onClick={onAddGoal}><Plus size={17} /> Add a goal</button>}
       </div>}
       {stage === 'review' && <>
         <div className="review-progress"><span>Goal {index + 1} of {order.length}</span><span>{group.name} · {year}</span></div>
@@ -183,7 +181,7 @@ export function Walkthrough({ group, members, goals, allGoals, year, mutate, onC
           <div className="review-by"><Avatar member={author} /><h1 id="walk-heading" ref={heading} tabIndex={-1}>{author.name}’s goal</h1></div>
           <div className="handoff-area" aria-live="polite">{handoff && <span><Users size={15} /> Up next: {handoff}</span>}</div>
           {!isRevealed
-            ? <button className="envelope" ref={envelope} onClick={reveal}><span className="seal"><Mail size={26} /></span><span className="handwritten">Metas {year} — {author.name}</span><span className="unfold-label">Tap to unfold wish <Sparkles size={15} /></span></button>
+            ? <button className="envelope" ref={envelope} onClick={reveal}><span className="seal"><Mail size={26} /></span><span className="handwritten">Metas {year} — {author.name}</span><span className="unfold-label">Reveal goal</span></button>
             : <div className="revealed-note notebook" key={goal.id}>
               <p className="handwritten">Metas {year} — {author.name}</p>
               <span className="category-tag">{goal.category}</span>
@@ -196,8 +194,8 @@ export function Walkthrough({ group, members, goals, allGoals, year, mutate, onC
               </div>
               <p className="field-hint" aria-live="polite">Current status: {statuses[goal.status]}</p>
               <div className="walk-cheers"><Reactions item={goal} disabled={saving} onReaction={(emoji) => void cheer(emoji)} /></div>
-              <div className="memory-field"><label>Year-end memory or story <span className="optional">(optional)</span><textarea id="year-end-memory" name="yearEndNote" rows={3} maxLength={2000} value={memory} readOnly={leaving} onChange={(e) => { setMemory(e.target.value); setError(''); }} placeholder="What will you remember about this one?" /></label>
-                <p className="field-hint" aria-live="polite">{memory.trim() !== (goal.yearEndNote ?? '') ? (saving ? 'Saving memory…' : 'Autosaves as you write') : goal.yearEndNote ? 'Memory saved' : 'Autosaves as you write'}</p>
+              <div className="memory-field"><label>Year-end memory <span className="optional">(optional)</span><textarea id="year-end-memory" name="yearEndNote" rows={3} maxLength={2000} value={memory} readOnly={leaving} onChange={(e) => { setMemory(e.target.value); setError(''); }} /></label>
+                <p className="field-hint" aria-live="polite">{memory.trim() !== (goal.yearEndNote ?? '') ? (saving ? 'Saving…' : 'Autosaves') : goal.yearEndNote ? 'Saved' : 'Autosaves'}</p>
               </div>
             </div>}
         </>}
@@ -205,8 +203,7 @@ export function Walkthrough({ group, members, goals, allGoals, year, mutate, onC
       </>}
       {stage === 'recap' && <div className="intro-paper recap">
         <div className="walk-emblem"><Trophy size={30} /></div>
-        <p className="eyebrow">{group.name} · {year} RECAP</p>
-        <h1 id="walk-heading" tabIndex={-1} ref={heading}>Look what you did!</h1>
+        <h1 id="walk-heading" tabIndex={-1} ref={heading}>{year} recap</h1>
         <p><strong>{completion(goals.length, achieved)}% achieved</strong> · {achieved} of {goals.length} goals checked off</p>
         <div className="scoreboard">{scores.map(({ member, total, achieved: score }) => <div key={member.id}><Avatar member={member} /><strong>{member.name}</strong><span>{score} / {total} achieved</span></div>)}</div>
         <div className="awards">{goalCrushers.length > 0 && <div><Trophy size={16} /><strong>Goal Crusher</strong><small>Most goals achieved</small><span>{goalCrushers.map(({ member }) => member.name).join(', ')}</span></div>}{bigDreamers.length > 0 && <div><Sparkles size={16} /><strong>Big Dreamer</strong><small>Most goals written</small><span>{bigDreamers.map(({ member }) => member.name).join(', ')}</span></div>}</div>

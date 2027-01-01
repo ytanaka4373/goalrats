@@ -3,18 +3,7 @@ import { Activity, Check, ChevronDown, Flame, ImagePlus, Medal, MessageCircle, P
 import { activeStreak, rankMembers } from './activity-stats.mjs';
 import { Avatar, Dialog, Reactions, VisibilityBadge } from './components';
 import { type Checkin, type Goal, type Group, type Member, type Mutation } from './model';
-
-const maxPhoto = 5 * 1024 * 1024;
-const photoTypes = ['image/jpeg', 'image/png', 'image/gif', 'image/webp'];
-
-function photoData(file: File) {
-  return new Promise<string>((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result));
-    reader.onerror = () => reject(new Error('Could not read that photo. Choose another and try again.'));
-    reader.readAsDataURL(file);
-  });
-}
+import { maxPhoto, photoData, photoTypes, usePhotoUrl } from './photos';
 
 export function CheckinForm({ group, active, goals, goal, mutate, onClose, onSaved }: {
   group: Group; active: string; goals: Goal[]; goal?: Goal; mutate: Mutation; onClose: () => void; onSaved: () => void;
@@ -58,14 +47,14 @@ export function CheckinForm({ group, active, goals, goal, mutate, onClose, onSav
   }
 
   return <Dialog title="Log a check-in" onClose={() => { if (!saving) onClose(); }}>
-    <p className="checkin-dialog-intro">Share a small win with <strong>{group.name}</strong>.</p>
+    <p className="checkin-dialog-intro">Group: <strong>{group.name}</strong></p>
     <form onSubmit={submit}>
       <label>Goal<select id="checkin-goal" name="goalId" value={goalId} onChange={(e) => setGoalId(e.target.value)}>
         <option value="">General group check-in</option>
         {goals.map((item) => <option key={item.id} value={item.id}>{item.title} · {item.year}</option>)}
       </select></label>
-      <label>What did you do?<input id="checkin-title" name="title" value={title} required maxLength={160} placeholder="e.g. Morning 5K at Ibirapuera" onChange={(e) => { setTitle(e.target.value); setError(''); }} /></label>
-      <label>Caption <span className="optional">(optional)</span><textarea id="checkin-caption" name="notes" value={notes} rows={2} maxLength={2000} placeholder="A few words about how it went" onChange={(e) => setNotes(e.target.value)} /></label>
+      <label>Title<input id="checkin-title" name="title" value={title} required maxLength={160} onChange={(e) => { setTitle(e.target.value); setError(''); }} /></label>
+      <label>Caption <span className="optional">(optional)</span><textarea id="checkin-caption" name="notes" value={notes} rows={2} maxLength={2000} onChange={(e) => setNotes(e.target.value)} /></label>
       <div>
         <label htmlFor="checkin-photo">Photo proof <span className="optional">(optional)</span></label>
         <label className="checkin-upload"><ImagePlus size={19} /><span>{file ? 'Choose a different photo' : 'Choose a photo'}</span>
@@ -140,7 +129,7 @@ export function CheckinFeed({ checkins, members, goals, active, mutate, onLog, s
 
   return <section className="activity-page" aria-label={social ? 'Social check-ins' : undefined} aria-labelledby={social ? undefined : 'feed-title'}>
     {!social && <><div className="section-heading activity-heading">
-      <div><p className="eyebrow"><Activity size={15} /> THE DAILY PAGES</p><h2 id="feed-title">Group check-ins</h2><p>Little steps count. Share yours and cheer on a friend.</p></div>
+      <h2 id="feed-title">Group check-ins</h2>
       <button className="button primary" disabled={!canPost || Boolean(pending)} onClick={() => { setFilter(''); onLog(); }}><Plus size={17} /> Log Check-in</button>
     </div>
     <div className="filters"><label><Users size={16} /><select id="checkin-member" name="member" aria-label="Filter check-ins by member" value={filter} onChange={(e) => setFilter(e.target.value)}><option value="">All members</option>{members.map((member) => <option key={member.id} value={member.id}>{member.name}</option>)}</select><ChevronDown size={13} /></label></div>
@@ -149,13 +138,13 @@ export function CheckinFeed({ checkins, members, goals, active, mutate, onLog, s
       {([['all', 'All'], ['mine', 'My Groups'], ['public', 'Public']] as const).map(([id, label]) =>
         <button key={id} className="button outline small" aria-pressed={scope === id} onClick={() => setScope(id)}>{label}</button>)}
     </div>}
-    {!entries.length && <div className="empty"><Activity size={28} /><h3>{filter ? 'No check-ins from this friend yet.' : 'No check-ins yet.'}</h3><p>{filter ? 'Try showing all members.' : 'A small win is a good place to start.'}</p>{filter && <button className="button outline" onClick={() => setFilter('')}>Show all members</button>}</div>}
+    {!entries.length && <div className="empty"><Activity size={28} /><h3>{filter ? 'No check-ins from this member.' : 'No check-ins yet.'}</h3>{filter && <button className="button outline" onClick={() => setFilter('')}>Show all members</button>}</div>}
     <div className="feed-list">{entries.map((item) => {
       const member = members.find((person) => person.id === item.authorId);
       const group = social?.groups.find((group) => item.groupId === group.id);
       const joined = group ? group.memberIds.includes(active) : canPost;
       return member && <CheckinCard key={item.id} item={item} member={member} members={members} goal={goals.find((goal) => goal.id === item.goalId)}
-        active={active} own={item.authorId === active} canPost={joined} pending={Boolean(pending)} error={problem?.id === item.id && !remove ? problem.message : undefined}
+        own={item.authorId === active} canPost={joined} pending={Boolean(pending)} error={problem?.id === item.id && !remove ? problem.message : undefined}
         group={group} social={social}
         onUpdate={(type, body) => update(item.id, type, body)} onRemove={() => { setProblem(undefined); setRemove(item); }} />;
     })}</div>
@@ -167,14 +156,15 @@ export function CheckinFeed({ checkins, members, goals, active, mutate, onLog, s
   </section>;
 }
 
-function CheckinCard({ item, member, members, goal, active, own, canPost, pending, error, group, social, onUpdate, onRemove }: {
-  item: Checkin; member: Member; members: Member[]; goal?: Goal; active: string; own: boolean; canPost: boolean; pending: boolean; error?: string;
+function CheckinCard({ item, member, members, goal, own, canPost, pending, error, group, social, onUpdate, onRemove }: {
+  item: Checkin; member: Member; members: Member[]; goal?: Goal; own: boolean; canPost: boolean; pending: boolean; error?: string;
   group?: Group; social?: SocialOptions;
   onUpdate: (type: '/comments' | '/reactions', body: object) => Promise<boolean>; onRemove: () => void;
 }) {
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState('');
   const id = useId();
+  const photo = usePhotoUrl(item.photoUrl);
   return <article className="feed-card">
     <header className="feed-by"><Avatar member={member} /><div><strong>{member.name}</strong><time dateTime={item.createdAt} title={new Date(item.createdAt).toLocaleString()}>{relativeTime(item.createdAt)}</time></div>
       {own && <button className="icon-button" aria-label={`Delete check-in: ${item.title}`} disabled={pending} onClick={onRemove}><Trash2 size={17} /></button>}
@@ -190,7 +180,7 @@ function CheckinCard({ item, member, members, goal, active, own, canPost, pendin
     {goal && <span className="checkin-goal-chip"><Target size={13} /> {goal.title}</span>}
     <h3>{item.title}</h3>
     {item.notes && <p className="goal-notes">{item.notes}</p>}
-    {item.photoUrl && <img className="feed-photo" src={`${item.photoUrl}?as=${encodeURIComponent(active)}`} loading="lazy" alt={`Photo shared for ${item.title}`} />}
+    {photo && <img className="feed-photo" src={photo} loading="lazy" alt={`Photo shared for ${item.title}`} />}
     <div className="feed-actions">
       <Reactions item={item} kind="check-in" disabled={pending || !canPost} onReaction={(emoji) => void onUpdate('/reactions', { emoji })} />
       <button className="button outline small" aria-expanded={open} aria-controls={id} onClick={() => setOpen(!open)}><MessageCircle size={15} /> {item.comments.length} {item.comments.length === 1 ? 'comment' : 'comments'}</button>
@@ -206,7 +196,7 @@ function CheckinCard({ item, member, members, goal, active, own, canPost, pendin
         e.preventDefault();
         if (draft.trim() && await onUpdate('/comments', { text: draft })) setDraft('');
       }}>
-        <input id={`${id}-text`} name="comment" aria-label={`Comment on ${item.title}`} value={draft} onChange={(e) => setDraft(e.target.value)} maxLength={500} placeholder="A little encouragement…" />
+        <input id={`${id}-text`} name="comment" aria-label={`Comment on ${item.title}`} value={draft} onChange={(e) => setDraft(e.target.value)} maxLength={500} placeholder="Comment" />
         <button className="button outline small" disabled={pending || !draft.trim()}><Send size={14} /> Post</button>
       </form>}
     </div>
@@ -217,9 +207,8 @@ export function Leaderboard({ members, goals, checkins }: { members: Member[]; g
   const scores = rankMembers(members, checkins, goals);
   return <section className="activity-page" aria-labelledby="leaderboard-title">
     <div className="section-heading activity-heading">
-      <div><p className="eyebrow"><Trophy size={15} /> THE TALLY PAGE</p><h2 id="leaderboard-title">Friendly leaderboard</h2><p>10 points per check-in, 25 per achieved goal. Streaks break ties.</p></div>
+      <div><h2 id="leaderboard-title">Leaderboard</h2><p>10 points per check-in, 25 per goal achieved. Streaks break ties.</p></div>
     </div>
-    {!checkins.length && <p className="activity-hint">Check-ins and achieved goals will show up here as your group makes progress.</p>}
     <ol className="podium" aria-label="Top three members">{scores.slice(0, 3).map(({ member, score }, i) => <li key={member.id} className={`podium-place place-${i + 1}`}>
       <span className="podium-rank">{i === 0 ? <Trophy size={16} /> : <Medal size={16} />} #{i + 1}</span>
       <Avatar member={member} /><strong>{member.name}</strong><span>{score} pts</span>
@@ -230,6 +219,6 @@ export function Leaderboard({ members, goals, checkins }: { members: Member[]; g
         <td>{i + 1}</td><th scope="row"><span><Avatar member={member} /> {member.name}</span></th><td>{count}</td><td>{streak}d</td><td>{achieved}</td><td><strong>{score}</strong></td>
       </tr>)}</tbody>
     </table></div>
-    <p className="activity-hint">A streak counts consecutive days with at least one check-in, including a streak last logged yesterday. Days use UTC.</p>
+    <p className="activity-hint">Streaks count consecutive check-in days (UTC) through today or yesterday.</p>
   </section>;
 }

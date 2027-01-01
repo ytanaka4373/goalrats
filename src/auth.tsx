@@ -1,0 +1,90 @@
+import { useState, type FormEvent } from 'react';
+import { ArrowLeft } from 'lucide-react';
+import { Dialog } from './components';
+import { type Member, type Mutation } from './model';
+import { PhotoField, photoPayload } from './photos';
+
+type Provider = 'google' | 'linkedin';
+export type Auth = {
+  user: { id: string; name: string; provider: Provider; preview: boolean } | null;
+  providers: Record<Provider, boolean>;
+};
+const providerNames = { google: 'Google', linkedin: 'LinkedIn' };
+
+export async function authRequest(path: string, method = 'GET', body?: object): Promise<Auth> {
+  const response = await fetch(`/api/auth/${path}`, {
+    method, ...(body ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {}),
+  });
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error || 'Sign-in request failed.');
+  return result;
+}
+
+export function ProviderIcon({ provider }: { provider: Provider }) {
+  return provider === 'google' ? <svg aria-hidden="true" width="18" height="18" viewBox="0 0 48 48">
+    <path fill="#4285F4" d="M43.6 24.5c0-1.4-.1-2.9-.4-4.3H24v8.1h11a9.4 9.4 0 0 1-4.1 6.2v5.2h6.7c3.9-3.6 6-8.8 6-15.2Z"/>
+    <path fill="#34A853" d="M24 44c5.5 0 10.1-1.8 13.6-4.9l-6.7-5.2a12.4 12.4 0 0 1-18.5-6.4H5.5v5.4A20 20 0 0 0 24 44Z"/>
+    <path fill="#FBBC05" d="M12.4 27.5a12 12 0 0 1 0-7v-5.4H5.5a20 20 0 0 0 0 17.8l6.9-5.4Z"/>
+    <path fill="#EA4335" d="M24 12c3 0 5.7 1 7.8 3l5.8-5.8A19.3 19.3 0 0 0 24 4 20 20 0 0 0 5.5 15.1l6.9 5.4A12.1 12.1 0 0 1 24 12Z"/>
+  </svg> : <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24">
+    <rect width="24" height="24" rx="3" fill="#0a66c2"/>
+    <path fill="#fff" d="M5 9h3v10H5zm1.5-4.5a1.75 1.75 0 1 1 0 3.5 1.75 1.75 0 0 1 0-3.5zM10 9h3v1.4c.5-.9 1.5-1.6 3-1.6 2.8 0 3.5 1.8 3.5 4.2v6h-3v-5.3c0-1.3-.2-2.3-1.6-2.3-1.3 0-1.9.9-1.9 2.2V19h-3z"/>
+  </svg>;
+}
+
+export function SignInDialog({ providers, onClose, onSignIn }: { providers: Auth['providers']; onClose: () => void; onSignIn: (next: Auth) => void }) {
+  const [provider, setProvider] = useState<Provider>();
+  const [photo, setPhoto] = useState<File | null>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const data = new FormData(event.currentTarget);
+    setBusy(true);
+    setError('');
+    try { onSignIn(await authRequest('demo-signin', 'POST', { provider, name: data.get('name'), email: data.get('email'), photo: await photoPayload(photo) })); }
+    catch (err) { setError((err as Error).message); }
+    finally { setBusy(false); }
+  }
+  return <Dialog title={provider ? `${providerNames[provider]} preview sign-in` : 'Sign in'} onClose={() => { if (!busy) onClose(); }}>
+    {!provider ? <div className="auth-options">
+      {(['google', 'linkedin'] as const).map((item) => <button key={item} className="button outline" onClick={() => {
+        if (providers[item]) window.location.assign(`/auth/${item}`);
+        else setProvider(item);
+      }}><ProviderIcon provider={item} /> Continue with {providerNames[item]}</button>)}
+    </div> : <form onSubmit={submit}>
+      <label>Name<input id="signin-name" name="name" autoComplete="name" required maxLength={60} /></label>
+      <label>Email<input id="signin-email" name="email" type="email" autoComplete="email" required maxLength={254} /></label>
+      <PhotoField label="Profile photo" photo={photo} onChange={setPhoto} />
+      {error && <p className="error" role="alert">{error}</p>}
+      <div className="dialog-actions"><button type="button" className="button outline" disabled={busy} onClick={() => { setProvider(undefined); setPhoto(undefined); setError(''); }}><ArrowLeft size={16} /> Back</button><button className="button primary" disabled={busy}>{busy ? 'Signing in…' : 'Sign in to preview'}</button></div>
+    </form>}
+    {(!providers.google || !providers.linkedin) && <details className="auth-setup">
+      <summary>OAuth setup</summary>
+      {!providers.google && <div><strong>Google</strong><code>GOOGLE_CLIENT_ID</code><code>GOOGLE_CLIENT_SECRET</code><code>/auth/google/callback</code></div>}
+      {!providers.linkedin && <div><strong>LinkedIn</strong><code>LINKEDIN_CLIENT_ID</code><code>LINKEDIN_CLIENT_SECRET</code><code>/auth/linkedin/callback</code></div>}
+    </details>}
+  </Dialog>;
+}
+
+export function ProfileDialog({ member, mutate, onClose }: { member: Member; mutate: Mutation; onClose: () => void }) {
+  const [photo, setPhoto] = useState<File | null>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  async function save(event: FormEvent) {
+    event.preventDefault();
+    if (photo === undefined) return;
+    setBusy(true);
+    setError('');
+    try { await mutate('/profile', 'PATCH', { photo: await photoPayload(photo) }); onClose(); }
+    catch (err) { setError((err as Error).message); }
+    finally { setBusy(false); }
+  }
+  return <Dialog title={`${member.name} · Profile`} onClose={() => { if (!busy) onClose(); }}>
+    <form onSubmit={save}>
+      <PhotoField label="Profile photo" current={member.avatarUrl} photo={photo} onChange={setPhoto} />
+      {error && <p className="error" role="alert">{error}</p>}
+      <div className="dialog-actions"><button type="button" className="button outline" disabled={busy} onClick={onClose}>Cancel</button><button className="button primary" disabled={busy || photo === undefined}>{busy ? 'Saving…' : 'Save profile'}</button></div>
+    </form>
+  </Dialog>;
+}

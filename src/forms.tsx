@@ -2,6 +2,7 @@ import { useState, type FormEvent } from 'react';
 import { List, PencilLine, Trash2, UserMinus } from 'lucide-react';
 import { Dialog, GroupIcon, groupIconOptions } from './components';
 import { categories, type Category, type Goal, type Group, type Mutation, type State, type Visibility } from './model';
+import { PhotoField, photoPayload } from './photos';
 import { quickListEntries } from './quick-list.mjs';
 
 export function GoalForm({ state, active, group, goal, year, mutate, onSaved, onClose }: {
@@ -39,7 +40,7 @@ export function GoalForm({ state, active, group, goal, year, mutate, onSaved, on
     finally { setSaving(false); }
   }
 
-  return <Dialog title={goal ? 'Edit goal' : 'Write a goal'} onClose={onClose}>
+  return <Dialog title={goal ? 'Edit goal' : 'Add goal'} onClose={onClose}>
     <form onSubmit={submit}>
       {!goal && <>
         <div className="segmented">
@@ -57,9 +58,9 @@ export function GoalForm({ state, active, group, goal, year, mutate, onSaved, on
         </div>
       </>}
       {quick
-        ? <label>Write on paper <span className="field-hint">One goal per line, with or without bullets. Write in any language.</span><textarea id="goal-list" name="titles" className="ruled-input" rows={5} value={list} onChange={(e) => { setList(e.target.value); if (quickListEntries(e.target.value).length) setError(''); }} placeholder={'• Visit a new city\n• Fazer uma trilha com amigos\n• Learn to make fresh pasta'} /></label>
-        : <><label>Goal<input id="goal-title" name="title" value={title} onChange={(e) => { setTitle(e.target.value); if (e.target.value.trim()) setError(''); }} maxLength={180} placeholder="Something you want to do…" /></label>
-          <label>Notes <span className="optional">(optional)</span><textarea id="goal-notes" name="notes" rows={3} maxLength={2000} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Make it yours…" /></label></>}
+        ? <label>Goals <span className="field-hint">One goal per line.</span><textarea id="goal-list" name="titles" className="ruled-input" rows={5} value={list} onChange={(e) => { setList(e.target.value); if (quickListEntries(e.target.value).length) setError(''); }} /></label>
+        : <><label>Goal<input id="goal-title" name="title" value={title} onChange={(e) => { setTitle(e.target.value); if (e.target.value.trim()) setError(''); }} maxLength={180} /></label>
+          <label>Notes <span className="optional">(optional)</span><textarea id="goal-notes" name="notes" rows={3} maxLength={2000} value={notes} onChange={(e) => setNotes(e.target.value)} /></label></>}
       <label>{quick ? 'Category for this list' : 'Category'}<select id="goal-category" name="category" value={category} onChange={(e) => setCategory(e.target.value as Category)}>{categories.map((item) => <option key={item}>{item}</option>)}</select></label>
       {error && <p role="alert" className="error">{error}</p>}
       <div className="dialog-actions"><button type="button" className="button outline" onClick={onClose}>Cancel</button><button className="button primary" disabled={saving || !groupId}>{saving ? 'Saving…' : goal ? 'Save changes' : quick ? `Add ${titles.length || ''} goal${titles.length === 1 ? '' : 's'}` : 'Add goal'}</button></div>
@@ -75,9 +76,10 @@ export function GroupForm({ group, state, active, mutate, onClose, onCreated }: 
   const [emoji, setEmoji] = useState('friends');
   const [visibility, setVisibility] = useState<Visibility>('private');
   const [memberId, setMemberId] = useState('');
+  const [photo, setPhoto] = useState<File | null>();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
-  const available = state.members.filter((member) => !group?.memberIds.includes(member.id));
+  const available = state.members.filter((member) => !group?.memberIds.includes(member.id) && (!group?.accountOwned || member.signedInOnly));
 
   async function submit(e: FormEvent) {
     e.preventDefault();
@@ -86,7 +88,7 @@ export function GroupForm({ group, state, active, mutate, onClose, onCreated }: 
     try {
       if (group) await mutate(`/groups/${group.id}/members`, 'POST', memberId ? { memberId } : { name });
       else {
-        const result = await mutate('/groups', 'POST', { memberId: active, name, description, emoji, visibility });
+        const result = await mutate('/groups', 'POST', { memberId: active, name, description, emoji, visibility, photo: await photoPayload(photo) });
         onCreated(result.groups[result.groups.length - 1].id);
       }
       onClose();
@@ -94,13 +96,14 @@ export function GroupForm({ group, state, active, mutate, onClose, onCreated }: 
     finally { setSaving(false); }
   }
 
-  return <Dialog title={group ? 'Add a friend' : 'Start a friend group'} onClose={onClose}>
+  return <Dialog title={group ? 'Add a friend' : 'New group'} onClose={onClose}>
     <form onSubmit={submit}>
       {group && available.length > 0 && <label>Choose a friend<select id="member-id" name="memberId" value={memberId} onChange={(e) => setMemberId(e.target.value)}>
         <option value="">Create a new friend</option>{available.map((member) => <option key={member.id} value={member.id}>{member.name}</option>)}</select></label>}
-      {!memberId && <label>{group ? 'Name' : 'Group name'}<input id="group-name" name="name" value={name} onChange={(e) => setName(e.target.value)} required maxLength={group ? 60 : 80} placeholder={group ? 'Your friend’s name' : 'Weekend Coffee Club'} /></label>}
+      {!memberId && <label>{group ? 'Name' : 'Group name'}<input id="group-name" name="name" value={name} onChange={(e) => setName(e.target.value)} required maxLength={group ? 60 : 80} /></label>}
       {!group && <><fieldset><legend>Group icon</legend><div className="icon-options">{groupIconOptions.map((icon) => <button key={icon} type="button" title={icon} aria-label={`${icon} icon`} aria-pressed={emoji === icon} onClick={() => setEmoji(icon)}><GroupIcon icon={icon} /></button>)}</div></fieldset>
         <label>Description <span className="optional">(optional)</span><textarea id="group-description" name="description" value={description} onChange={(e) => setDescription(e.target.value)} rows={3} maxLength={400} /></label>
+        <PhotoField label="Group photo" photo={photo} onChange={setPhoto} />
         <VisibilityField value={visibility} onChange={setVisibility} /></>}
       {error && <p role="alert" className="error">{error}</p>}
       <div className="dialog-actions"><button type="button" className="button outline" onClick={onClose}>Cancel</button><button className="button primary" disabled={saving}>{saving ? 'Saving…' : group ? 'Add friend' : 'Create group'}</button></div>
@@ -111,7 +114,7 @@ export function GroupForm({ group, state, active, mutate, onClose, onCreated }: 
 function VisibilityField({ value, onChange }: { value: Visibility; onChange: (value: Visibility) => void }) {
   return <label>Visibility<select id="group-visibility" name="visibility" value={value} onChange={(e) => onChange(e.target.value as Visibility)}>
     <option value="private">Private — invited members only</option>
-    <option value="public">Public — anyone can browse and join</option>
+    <option value="public">Public — anyone can browse</option>
   </select></label>;
 }
 
@@ -120,6 +123,7 @@ export function ManageGroup({ group, state, active, mutate, onClose, onDeleted }
 }) {
   const [name, setName] = useState(group.name);
   const [visibility, setVisibility] = useState(group.visibility);
+  const [photo, setPhoto] = useState<File | null>();
   const [confirm, setConfirm] = useState<{ label: string; member?: string; leave?: boolean }>();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -129,7 +133,7 @@ export function ManageGroup({ group, state, active, mutate, onClose, onDeleted }
     e.preventDefault();
     setSaving(true);
     setError('');
-    try { await mutate(path, 'PATCH', { name, visibility }); onClose(); }
+    try { await mutate(path, 'PATCH', { name, visibility, photo: await photoPayload(photo) }); onClose(); }
     catch (err) { setError((err as Error).message); }
     finally { setSaving(false); }
   }
@@ -152,7 +156,8 @@ export function ManageGroup({ group, state, active, mutate, onClose, onDeleted }
     </> : <>
       <form onSubmit={save}><label>Group name<input id="manage-group-name" name="name" value={name} maxLength={80} required onChange={(e) => setName(e.target.value)} /></label>
         <VisibilityField value={visibility} onChange={setVisibility} />
-        <button className="button outline" disabled={saving || (name.trim() === group.name && visibility === group.visibility)}>Save changes</button></form>
+        <PhotoField label="Group photo" current={group.imageUrl} photo={photo} onChange={setPhoto} />
+        <button className="button outline" disabled={saving || (name.trim() === group.name && visibility === group.visibility && photo === undefined)}>Save changes</button></form>
       <div className="manage-members"><h3>Members</h3>{members.map((member) => <div key={member.id}><span>{member.name}</span><button className="button outline small" aria-label={`Remove ${member.name}`} disabled={saving || members.length === 1} onClick={() => setConfirm({ label: member.name, member: member.id })}><UserMinus size={16} /> Remove</button></div>)}</div>
       <div className="dialog-actions"><button className="button outline" disabled={saving || members.length === 1} onClick={() => setConfirm({ label: group.name, member: active, leave: true })}>Leave group</button>
         <button className="button outline danger" disabled={saving} onClick={() => setConfirm({ label: group.name })}><Trash2 size={16} /> Delete group</button></div>

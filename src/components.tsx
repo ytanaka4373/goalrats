@@ -1,6 +1,7 @@
-import { useEffect, useId, useRef, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { BookOpen, Check, ChevronDown, Clock3, Circle, Flame, Globe, GraduationCap, Heart, Lock, Orbit, PartyPopper, RotateCcw, Route, TowerControl, Users, Wrench, X } from 'lucide-react';
-import { cheers, statuses, type Cheer, type Goal, type Member, type Status, type Visibility } from './model';
+import { cheers, statuses, type Cheer, type Goal, type Group, type Member, type Status, type Visibility } from './model';
+import { usePhotoUrl } from './photos';
 
 const groupIcons = { college: GraduationCap, runners: Route, tokyo: TowerControl, friends: Users, orbit: Orbit, books: BookOpen, tools: Wrench };
 export const groupIconOptions = Object.keys(groupIcons);
@@ -9,6 +10,14 @@ export function GroupIcon({ icon, size = 19 }: { icon: string; size?: number }) 
   const key = ({ '🎓': 'college', '🏃': 'runners', '🗼': 'tokyo' } as Record<string, string>)[icon] ?? icon;
   const Icon = Object.hasOwn(groupIcons, key) ? groupIcons[key as keyof typeof groupIcons] : groupIcons.friends;
   return <Icon aria-hidden="true" size={size} />;
+}
+
+export function GroupPicture({ group }: { group: Group }) {
+  const url = usePhotoUrl(group.imageUrl);
+  const [failed, setFailed] = useState<string>();
+  return url && url !== failed
+    ? <img className="group-photo" src={url} alt="" onError={() => setFailed(url)} />
+    : <GroupIcon icon={group.emoji} />;
 }
 
 export function VisibilityBadge({ visibility }: { visibility: Visibility }) {
@@ -25,7 +34,11 @@ export function Reactions({ item, kind = 'goal', disabled, onReaction }: { item:
 }
 
 export function Avatar({ member }: { member: Member }) {
-  return <span className="avatar" style={{ background: member.avatarColor }} title={member.name}>{member.initials}</span>;
+  const url = usePhotoUrl(member.avatarUrl);
+  const [failed, setFailed] = useState<string>();
+  return <span className="avatar" style={{ background: member.avatarColor }} title={member.name}>
+    {url && url !== failed ? <img src={url} alt="" referrerPolicy="no-referrer" onError={() => setFailed(url)} /> : member.initials}
+  </span>;
 }
 
 export function AvatarStack({ members }: { members: Member[] }) {
@@ -44,7 +57,7 @@ export function StatusSelect({ status, title, disabled, onChange }: { status: St
 
 export function RolloverDialog({ onChoose, onClose, saving }: { onChoose: (decision: 'keep' | 'remove') => void; onClose: () => void; saving: boolean }) {
   return <Dialog title="Keep the next-year copy?" onClose={onClose}>
-    <p>Rolling this goal over created a copy for the next year. You can keep it as a separate goal, or remove it and any changes made to it.</p>
+    <p>Removing the copy also deletes any changes to it.</p>
     <div className="dialog-actions"><button className="button outline" disabled={saving} onClick={() => onChoose('keep')}>Keep copy</button><button className="button primary" disabled={saving} onClick={() => onChoose('remove')}>Remove copy</button></div>
   </Dialog>;
 }
