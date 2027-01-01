@@ -21,7 +21,7 @@ export function demoPortrait({ id }) {
 }
 
 export function demoCover({ id }) {
-  return demoCovers.has(id) ? `/demo/covers.svg#${id}` : undefined;
+  return demoCovers.has(id) ? `/canva/${id}.webp` : undefined;
 }
 
 const examples = [
@@ -102,6 +102,19 @@ export function seedCheckins(state, now = Date.now()) {
   });
 }
 
+export function withUnexpectedMoments(state) {
+  if (Array.isArray(state.unexpectedMoments)) return state;
+  const moments = {
+    college: 'A planning brunch turned into an impromptu campus scavenger hunt.',
+    runners: 'A rain-soaked training run ended with the whole crew crossing the finish together.',
+    tokyo: 'A wrong turn led the group to their favorite tiny ramen shop.',
+    'book-club': 'The group found a signed copy of their pick in a neighborhood bookshop.',
+    builders: 'A last-minute demo turned into the first real user signup.',
+  };
+  return { ...state, unexpectedMoments: state.groups.filter(({ id }) => Object.hasOwn(moments, id))
+    .map(({ id: groupId }) => ({ id: `demo-moment-${groupId}`, groupId, year: 2026, text: moments[groupId] })) };
+}
+
 export function seed() {
   const state = {
     members, groups,
@@ -110,7 +123,7 @@ export function seed() {
       reactions: { '🎉': party, '🔥': fire, '❤️': heart }, createdAt, updatedAt: createdAt,
     })),
   };
-  return { ...state, checkins: seedCheckins(state), discoverySeeded: true };
+  return withUnexpectedMoments({ ...state, checkins: seedCheckins(state), discoverySeeded: true });
 }
 
 export function migrateDiscovery(state) {

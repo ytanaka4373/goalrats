@@ -9,6 +9,7 @@ import { seed } from '../server/seed.mjs';
 import { activeStreak, rankMembers } from '../src/activity-stats.mjs';
 import { goalTitleLength, hasMeasurableTarget } from '../src/goal-title.mjs';
 import { parseQuickList, quickListEntries, quickListOverflow } from '../src/quick-list.mjs';
+import { cardPages, goalSheetSection, recapSections } from '../src/recap-data.mjs';
 
 async function setup(t, existing) {
   const dir = await mkdtemp(join(tmpdir(), 'wishbook-test-'));
@@ -302,7 +303,7 @@ test('Artwork decorates built-in demo accounts only without rewriting data or ov
   assert.equal(state.members.find(({ id }) => id === 'yuki').avatarUrl, undefined);
   assert.equal(state.members.find(({ id }) => id === 'maya').avatarUrl, 'https://images.example.test/maya.png');
   assert.equal(state.members.find(({ id }) => id === 'kenji').avatarUrl, '/demo/portraits.svg#kenji');
-  assert.equal(state.groups.find(({ id }) => id === 'book-club').imageUrl, '/demo/covers.svg#book-club');
+  assert.equal(state.groups.find(({ id }) => id === 'book-club').imageUrl, '/canva/book-club.webp');
   assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), existing);
   const [, withoutPortrait] = await call('/profile', 'PATCH', { photo: null }, 'kenji');
   assert.equal(withoutPortrait.members.find(({ id }) => id === 'kenji').avatarUrl, undefined);
@@ -371,6 +372,63 @@ test('Friend groups can start with one member and add new or existing friends', 
   assert.equal(added.members.at(-1).initials, 'AS');
   assert.deepEqual(added.groups.at(-1).memberIds, ['yuki', 'maya', added.members.at(-1).id]);
   assert.equal((await call(`/groups/missing/members`, 'POST', { name: 'Jim' }))[0], 404);
+});
+
+test('Unexpected moments seed legacy demos, persist by group and year, and follow group access', async (t) => {
+  const { unexpectedMoments: _moments, ...legacy } = seed();
+  const { call, file } = await setup(t, legacy);
+  const path = '/groups/college/unexpected-moments';
+  const [, initial] = await call('/state');
+  assert.ok(initial.unexpectedMoments.some((item) => item.groupId === 'college' && item.year === 2026));
+  assert.deepEqual(initial.goals, legacy.goals);
+  assert.equal((await call(path, 'POST', { year: 2026, text: ' ' }))[0], 400);
+  assert.equal((await call(path, 'POST', { year: '2026', text: 'A memory' }))[0], 400);
+  assert.equal((await call(path, 'POST', { year: 2026, text: 'a'.repeat(241) }))[0], 400);
+  assert.equal((await call(path, 'POST', { year: 2026, text: 'Private' }, 'kenji'))[0], 404);
+  assert.equal((await call('/groups/book-club/unexpected-moments', 'POST', { year: 2026, text: 'Not a member' }))[0], 403);
+  const [code, updated] = await call(path, 'POST', { year: 2027, text: '  Surprise reunion  ' });
+  assert.equal(code, 200);
+  const moment = updated.unexpectedMoments.at(-1);
+  assert.deepEqual({ ...moment, id: undefined }, { id: undefined, groupId: 'college', year: 2027, text: 'Surprise reunion' });
+  assert.deepEqual(JSON.parse(await readFile(file, 'utf8')).unexpectedMoments.at(-1), moment);
+  const [, outside] = await call('/state', 'GET', undefined, 'kenji');
+  assert.ok(outside.unexpectedMoments.every(({ groupId }) => groupId !== 'college'));
+  const [, removed] = await call('/groups/college', 'DELETE');
+  assert.ok(removed.unexpectedMoments.every(({ groupId }) => groupId !== 'college'));
+  assert.ok(JSON.parse(await readFile(file, 'utf8')).unexpectedMoments.every(({ groupId }) => groupId !== 'college'));
+});
+
+test('Annual Recap summarizes five sections, scopes activity to the year, and paginates exports', () => {
+  const members = [{ id: 'a', name: 'Ari' }, { id: 'b', name: 'Bea' }];
+  const group = { groupId: 'group', year: 2026 };
+  const goals = [
+    { ...group, authorId: 'a', status: 'achieved', title: 'Read 12 books', yearEndNote: 'We met the author' },
+    { ...group, authorId: 'b', status: 'rolled_over', title: 'Visit Kyoto', rolloverId: 'copy' },
+    { ...group, id: 'copy', year: 2027, authorId: 'b', status: 'not_started' },
+    { ...group, groupId: 'other', authorId: 'a', status: 'achieved' },
+  ];
+  const checkin = (authorId, date, reactions = {}, title) => ({ ...group, authorId, createdAt: date + 'T10:00:00Z', title, reactions });
+  const checkins = [
+    checkin('a', '2026-12-29', { '🎉': 3 }, 'Book-club party'),
+    checkin('a', '2026-12-30', {}, 'Reading'),
+    checkin('a', '2026-12-30', {}, 'Rereading'),
+    checkin('b', '2026-12-31', { '🔥': 2 }, 'Trip planning'),
+    checkin('a', '2027-01-01', { '🎉': 10 }, 'Next year'),
+  ];
+  const unexpectedMoments = [{ ...group, text: 'A midnight picnic' }, { ...group, year: 2027, text: 'Next year' }];
+  const [stats, achieved, changed, unexpected, memories] = recapSections('group', 2026, { members, goals, checkins, unexpectedMoments });
+  assert.deepEqual(stats.metrics.map(({ value }) => value), ['50%', '1 / 2', '4', '2d']);
+  assert.deepEqual(achieved.rows.map(({ text }) => text), ['Ari · 1 / 1 achieved', 'Bea · 0 / 1 achieved', 'Read 12 books']);
+  assert.equal(achieved.rows[0].detail, 'Goal Crusher · Big Dreamer');
+  assert.deepEqual(changed.rows, [{ text: 'Visit Kyoto', detail: 'Bea · Rolled over to 2027', mark: 'arrow' }]);
+  assert.deepEqual(unexpected.rows.map(({ text }) => text), ['A midnight picnic']);
+  assert.deepEqual(memories.rows.map(({ text }) => text), ['We met the author', 'Book-club party', 'Trip planning']);
+  const notFound = recapSections('missing', 2026, { members, goals, checkins, unexpectedMoments });
+  assert.deepEqual(notFound[0].metrics.map(({ value }) => value), ['0%', '0 / 0', '0', '0d']);
+  assert.deepEqual(notFound.slice(1).map((slide) => cardPages(slide, false)), [[[]], [[]], [[]], [[]]]);
+  const sheet = goalSheetSection([...Array(7)].map(() => goals[0]), 3);
+  assert.deepEqual(cardPages(sheet, true).map((page) => page.length), [6, 1]);
+  assert.deepEqual(cardPages(sheet, false).map((page) => page.length), [3, 3, 1]);
 });
 
 test('Group management validates renames and removes only goals belonging to the removed member or deleted group', async (t) => {

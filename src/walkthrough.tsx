@@ -3,8 +3,8 @@ import { ArrowLeft, ArrowRight, Check, ChevronLeft, ChevronRight, Circle, Clock3
 import { Avatar, AvatarStack, GroupIcon, Reactions, RolloverDialog } from './components';
 import { completion, hasRolloverCopy, statuses, type Cheer, type Goal, type Group, type Member, type Mutation, type Status } from './model';
 
-export function Walkthrough({ group, members, goals, allGoals, year, mutate, onClose, onNextYear, onAddGoal }: {
-  group: Group; members: Member[]; goals: Goal[]; allGoals: Goal[]; year: number; mutate: Mutation; onClose: () => void; onNextYear: () => void; onAddGoal: () => void;
+export function Walkthrough({ group, members, goals, allGoals, year, mutate, onClose, onNextYear, onAddGoal, onAnnualRecap }: {
+  group: Group; members: Member[]; goals: Goal[]; allGoals: Goal[]; year: number; mutate: Mutation; onClose: () => void; onNextYear: () => void; onAddGoal: () => void; onAnnualRecap: () => void;
 }) {
   const [stage, setStage] = useState<'intro' | 'review' | 'recap'>('intro');
   const [shuffle, setShuffle] = useState(false);
@@ -58,7 +58,7 @@ export function Walkthrough({ group, members, goals, allGoals, year, mutate, onC
   }, [stage, isRevealed, goal, memory, saving, error, undoStatus]);
   useEffect(() => {
     function keydown(e: KeyboardEvent) {
-      if (undoStatus || e.altKey || e.ctrlKey || e.metaKey || e.isComposing || e.defaultPrevented) return;
+      if (undoStatus || document.querySelector('dialog[open]') || e.altKey || e.ctrlKey || e.metaKey || e.isComposing || e.defaultPrevented) return;
       if (e.key === 'Escape') { e.preventDefault(); void exit(); return; }
       const target = e.target as HTMLElement | null;
       if (target?.closest('input, textarea, select, [contenteditable="true"]') || saving) return;
@@ -202,17 +202,17 @@ export function Walkthrough({ group, members, goals, allGoals, year, mutate, onC
         {error && <p className="error" role="alert">{error}</p>}
       </>}
       {stage === 'recap' && <div className="intro-paper recap">
-        <div className="walk-emblem"><Trophy size={30} /></div>
+        <img className="walk-mascot" src="/canva/mascot.webp" alt="" width={88} height={88} />
         <h1 id="walk-heading" tabIndex={-1} ref={heading}>{year} recap</h1>
         <p><strong>{completion(goals.length, achieved)}% achieved</strong> · {achieved} of {goals.length} goals checked off</p>
         <div className="scoreboard">{scores.map(({ member, total, achieved: score }) => <div key={member.id}><Avatar member={member} /><strong>{member.name}</strong><span>{score} / {total} achieved</span></div>)}</div>
         <div className="awards">{goalCrushers.length > 0 && <div><Trophy size={16} /><strong>Goal Crusher</strong><small>Most goals achieved</small><span>{goalCrushers.map(({ member }) => member.name).join(', ')}</span></div>}{bigDreamers.length > 0 && <div><Sparkles size={16} /><strong>Big Dreamer</strong><small>Most goals written</small><span>{bigDreamers.map(({ member }) => member.name).join(', ')}</span></div>}</div>
         {goals.some((item) => item.yearEndNote) && <section className="recap-memories"><h2>Year-end memories</h2>{goals.filter((item) => item.yearEndNote).map((item) => <article key={item.id}><h3>{item.title}</h3><span>{members.find((member) => member.id === item.authorId)?.name}</span><p>{item.yearEndNote}</p></article>)}</section>}
-        <div className="recap-actions"><button className="button outline" onClick={onClose}><ArrowLeft size={17} /> Back to group</button><button className="button primary" onClick={onNextYear}>See {year + 1} goals <ArrowRight size={17} /></button></div>
+        <div className="recap-actions"><button className="button outline" onClick={onClose}><ArrowLeft size={17} /> Back to group</button><button className="button outline recap-button" onClick={onAnnualRecap}><Trophy size={16} /> Annual Recap</button><button className="button primary" onClick={onNextYear}>See {year + 1} goals <ArrowRight size={17} /></button></div>
       </div>}
     </div></div>
     {stage !== 'intro' && <nav className="review-nav" aria-label="Walkthrough navigation"><button className="button outline" disabled={saving} onClick={() => stage === 'recap' ? returnToReview() : void move(index - 1)}><ChevronLeft size={17} /> Back</button>{stage === 'review' && <button className={`button ${isRevealed ? 'primary' : 'outline'}`} disabled={saving} onClick={() => void move(index + 1)}>{index === order.length - 1 ? 'See recap' : 'Next goal'} <ChevronRight size={17} /></button>}</nav>}
-    {burst > 0 && <div className="confetti" key={`${stage}-${burst}`} aria-hidden="true">{Array.from({ length: 26 }, (_, i) => <i key={i} style={{ '--angle': `${i * 360 / 26}deg`, '--distance': `${95 + i % 5 * 35}px`, background: ['#ac503b', '#75906b', '#f7c862', '#8775a5'][i % 4] } as React.CSSProperties} />)}</div>}
+    {burst > 0 && <div className="confetti" key={`${stage}-${burst}`} aria-hidden="true">{Array.from({ length: 26 }, (_, i) => <i key={i} style={{ '--angle': `${i * 360 / 26}deg`, '--distance': `${95 + i % 5 * 35}px`, background: ['#ec5745', '#159774', '#ffb524', '#8b52d0', '#ec55a0', '#2580e6'][i % 6] } as React.CSSProperties} />)}</div>}
     {undoStatus && <RolloverDialog saving={saving} onClose={() => setUndoStatus(undefined)} onChoose={async (decision) => { await save(undoStatus, decision); setUndoStatus(undefined); }} />}
   </section>;
 }

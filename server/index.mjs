@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { demoCover, demoPortrait, migrateDiscovery, seed } from './seed.mjs';
+import { demoCover, demoPortrait, migrateDiscovery, seed, withUnexpectedMoments } from './seed.mjs';
 import { decodePhoto, mountCheckins, mountUploads, removePhoto, savePhoto } from './checkins.mjs';
 import { mountAuth } from './auth.mjs';
 import { goalTitleLength, MAX_GOAL_TITLE_LENGTH } from '../src/goal-title.mjs';
@@ -32,7 +32,8 @@ function viewState(state, actor) {
     }));
   return { members, groups: groups.map(({ imageUrl, ...group }) => ({
     ...group, imageUrl: imageUrl === null ? undefined : imageUrl ?? demoCover(group),
-  })), goals: state.goals.filter((goal) => ids.has(goal.groupId)), checkins: state.checkins.filter((item) => ids.has(item.groupId)) };
+  })), goals: state.goals.filter((goal) => ids.has(goal.groupId)), checkins: state.checkins.filter((item) => ids.has(item.groupId)),
+  unexpectedMoments: state.unexpectedMoments.filter((item) => ids.has(item.groupId)) };
 }
 
 function photos(state) {
@@ -49,7 +50,7 @@ export function createApp(file = process.env.WISHBOOK_DATA_FILE || fileURLToPath
     renameSync(`${file}.tmp`, file);
   };
   const existing = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : null;
-  let state = existing ? migrateDiscovery(existing) : seed();
+  let state = existing ? withUnexpectedMoments(migrateDiscovery(existing)) : seed();
   if (state !== existing) save(state);
   const update = (next) => {
     save(next);
@@ -162,7 +163,18 @@ export function createApp(file = process.env.WISHBOOK_DATA_FILE || fileURLToPath
     if (!editGroup(groupFor(req.params.id), res)) return;
     const groups = state.groups.filter(({ id }) => id !== req.params.id);
     commit({ ...state, groups, goals: state.goals.filter((goal) => goal.groupId !== req.params.id),
-      checkins: state.checkins.filter((item) => item.groupId !== req.params.id) }, res);
+      checkins: state.checkins.filter((item) => item.groupId !== req.params.id),
+      unexpectedMoments: state.unexpectedMoments.filter((item) => item.groupId !== req.params.id) }, res);
+  });
+
+  app.post('/api/groups/:id/unexpected-moments', (req, res) => {
+    const group = groupFor(req.params.id);
+    if (!editGroup(group, res)) return;
+    const year = req.body?.year;
+    const text = clean(req.body?.text);
+    if (!validYear(year) || !text || goalTitleLength(text) > 240) return reject(res, 'Choose a year and enter a moment up to 240 characters.');
+    const moment = { id: randomUUID(), groupId: group.id, year, text };
+    commit({ ...state, unexpectedMoments: [...state.unexpectedMoments, moment] }, res);
   });
 
   app.post('/api/groups/:id/members', (req, res) => {

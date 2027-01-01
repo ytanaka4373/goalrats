@@ -1,16 +1,20 @@
 import { StrictMode, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { Activity, BookOpen, CalendarDays, Camera, Check, ChevronDown, Circle, Clock3, Compass, Ellipsis, Flag, LayoutGrid, Newspaper, NotebookPen, Plus, Settings2, Sparkles, Target, Trophy, Users, X } from 'lucide-react';
+import { Activity, BookOpen, CalendarDays, Camera, Check, ChevronDown, Circle, Clock3, Compass, Ellipsis, Flag, LayoutGrid, Newspaper, NotebookPen, Plus, Settings2, Share2, Sparkles, Target, Trophy, Users, X } from 'lucide-react';
 import { ActivitySummary, CheckinFeed, CheckinForm, Leaderboard } from './activity';
+import { activeStreak } from './activity-stats.mjs';
 import { authRequest, ProfileDialog, ProviderIcon, SignInDialog, type Auth } from './auth';
 import { Avatar, AvatarStack, Dialog, GroupIcon, GroupPicture, Reactions, RolloverDialog, StatusSelect, VisibilityBadge } from './components';
 import { GoalForm, GroupForm, ManageGroup } from './forms';
 import { categories, completion, hasRolloverCopy, statuses, yearOptions, type Cheer, type Goal, type Group, type Mutation, type State, type Status } from './model';
 import { readView, storeView, viewUrl, yearFor, type GroupTab, type View } from './navigation';
 import { PhotoActor } from './photos';
+import { goalSheetSection, recapSections } from './recap-data.mjs';
 import { sessionHeaders } from './session';
+import { ShareCard, UnexpectedMomentEditor } from './share-card';
 import { Walkthrough } from './walkthrough';
 import './style.css';
+import './stickers.css';
 
 async function request(active: string, path: string, method = 'GET', body?: object, signal?: AbortSignal): Promise<State> {
   const headers = { 'X-Wishbook-Member': active, ...sessionHeaders(), ...(body ? { 'Content-Type': 'application/json' } : {}) };
@@ -20,7 +24,7 @@ async function request(active: string, path: string, method = 'GET', body?: obje
   return result;
 }
 
-type Modal = { kind: 'add' | 'group' | 'member' | 'manage' | 'pick-group' | 'profile' } | { kind: 'edit' | 'delete'; goal: Goal } | { kind: 'checkin'; group: Group; goal?: Goal };
+type Modal = { kind: 'add' | 'group' | 'member' | 'manage' | 'pick-group' | 'profile' | 'share' | 'annual' } | { kind: 'edit' | 'delete'; goal: Goal } | { kind: 'checkin'; group: Group; goal?: Goal };
 const groupTabs = [
   { id: 'goals', label: 'Goals', Icon: NotebookPen },
   { id: 'checkins', label: 'Check-ins', Icon: Activity },
@@ -234,7 +238,7 @@ function App() {
   return <PhotoActor.Provider value={auth.user ? '' : active}>
     <div className="app-shell" inert={walk}>
       <aside className="sidebar">
-        <button className="brand" onClick={() => navigate('home')}><span className="brand-icon"><BookOpen size={23} /></span><strong>GoalRats</strong></button>
+        <button className="brand" onClick={() => navigate('home')}><span className="brand-icon"><img src="/canva/mascot.webp" alt="" width={43} height={43} /></span><strong>GoalRats</strong></button>
         <nav aria-label="Notebook navigation">
           <div className="nav-rail" ref={nav}>
           <button className={`nav-item ${location === 'home' ? 'active' : ''}`} aria-current={location === 'home' ? 'page' : undefined} onClick={() => navigate('home')}><NotebookPen size={18} /> My Goals</button>
@@ -287,11 +291,13 @@ function App() {
               {group && <div className="group-people"><VisibilityBadge visibility={group.visibility} /><AvatarStack members={members} /><span>{members.length} {members.length === 1 ? 'friend' : 'friends'}</span>{joined && <><button className="button outline small" onClick={() => setModal({ kind: 'member' })}><Plus size={15} /> Add Member</button><button className="button outline small" onClick={() => setModal({ kind: 'manage' })}><Settings2 size={15} /> Manage group</button></>}</div>}
               {(!group || joined) && <ActivitySummary checkins={myCheckins} />}
             </div>
-            {(!group || joined) && <div className="hero-actions">
-              {group && tab === 'goals' && <button className="button outline walk-button" onClick={() => setWalk(true)}><Sparkles size={16} /> Start Year-End Walkthrough</button>}
-              {group && tab !== 'checkins' && <button className="button outline" disabled={!group.memberIds.includes(active)} onClick={() => setModal({ kind: 'checkin', group })}><Activity size={17} /> Log Check-in</button>}
-              {(!group || tab === 'goals') && <button className="button primary" onClick={() => setModal({ kind: 'add' })} disabled={!group && !myGroups.length}><Plus size={19} /> Add Goal</button>}
-            </div>}
+            <div className="hero-actions">
+              {group && joined && tab === 'goals' && <button className="button outline walk-button" onClick={() => setWalk(true)}><Sparkles size={16} /> Start Year-End Walkthrough</button>}
+              {group && joined && tab !== 'checkins' && <button className="button outline" onClick={() => setModal({ kind: 'checkin', group })}><Activity size={17} /> Log Check-in</button>}
+              <button className="button outline share-button" onClick={() => setModal({ kind: 'share' })}><Share2 size={16} /> Share Card</button>
+              {group && <button className="button outline recap-button" onClick={() => setModal({ kind: 'annual' })}><Trophy size={16} /> Annual Recap</button>}
+              {(!group || (joined && tab === 'goals')) && <button className="button primary" onClick={() => setModal({ kind: 'add' })} disabled={!group && !myGroups.length}><Plus size={19} /> Add Goal</button>}
+            </div>
           </section>
           {group && !joined && <section className="join-banner"><button className="button primary" disabled={busy} onClick={() => void join(group)}>{group.accountOwned && !auth.user ? 'Sign in to join' : 'Join group'}</button></section>}
           {!group && <section className="stats" aria-label="Goal summary">
@@ -355,7 +361,12 @@ function App() {
       await action(`/goals/${goal.id}`, 'PATCH', { status, undoRollover: decision });
       setRollover(undefined);
     }} />}
-    {walk && group && <Walkthrough group={group} year={year} members={members} goals={matching} allGoals={state.goals} mutate={mutate} onClose={() => setWalk(false)} onAddGoal={() => { setWalk(false); setModal({ kind: 'add' }); }} onNextYear={() => { setYear(year + 1); setWalk(false); }} />}
+    {walk && group && <Walkthrough group={group} year={year} members={members} goals={matching} allGoals={state.goals} mutate={mutate} onClose={() => setWalk(false)} onAddGoal={() => { setWalk(false); setModal({ kind: 'add' }); }} onNextYear={() => { setYear(year + 1); setWalk(false); }} onAnnualRecap={() => setModal({ kind: 'annual' })} />}
+    {modal?.kind === 'share' && <ShareCard name={group?.name ?? current.name} period={year ? String(year) : 'All years'}
+      sections={[goalSheetSection(matching, activeStreak(myCheckins))]} onClose={() => setModal(undefined)} />}
+    {modal?.kind === 'annual' && group && <ShareCard name={group.name} period={String(year)}
+      sections={recapSections(group.id, year, state)} onClose={() => setModal(undefined)}
+      unexpectedEditor={joined ? <UnexpectedMomentEditor save={async (text) => { await mutate(`/groups/${group.id}/unexpected-moments`, 'POST', { year, text }); }} /> : undefined} />}
     <div className="toast-region" aria-live="polite">{toast && !walk && <div className="toast"><Check size={18} /><span>{toast.text}</span>
       {toast.year && <button className="button outline small" onClick={() => { setYear(toast.year!); resetFilters(); setToast(undefined); }}>View {toast.year}</button>}
       <button className="icon-button" aria-label="Dismiss confirmation" onClick={() => setToast(undefined)}><X size={17} /></button></div>}</div>
@@ -370,7 +381,7 @@ function GoalCard({ goal, group, showGroup, busy, readOnly, onEdit, onDelete, on
   goal: Goal; group: Group; showGroup: boolean; busy: boolean; readOnly: boolean; onEdit: () => void; onDelete: () => void;
   onStatus: (status: Status) => void; onReaction: (emoji: Cheer) => void; onCheckin?: () => void;
 }) {
-  return <article className={`goal-card category-${goal.category.toLowerCase()}`}>
+  return <article className={`goal-card category-${goal.category.toLowerCase()}${goal.status === 'achieved' ? ' goal-achieved' : ''}`}>
     <div className="card-top"><div className="card-labels">{showGroup && <span className="card-group"><GroupIcon icon={group.emoji} size={14} /> {group.name} · {goal.year}</span>}<span className="category-tag">{goal.category}</span></div>
       {!readOnly && <details className="card-menu"><summary className="icon-button" aria-label={`Actions for ${goal.title}`}><Ellipsis size={21} /></summary><div><button onClick={(e) => { e.currentTarget.closest('details')?.removeAttribute('open'); onEdit(); }}>Edit goal</button><button onClick={(e) => { e.currentTarget.closest('details')?.removeAttribute('open'); onDelete(); }}>Delete goal</button></div></details>}
     </div>
