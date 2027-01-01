@@ -125,8 +125,69 @@ export function GoalForm({ state, active, enforceAuthor, group, defaultGroup, go
   </Dialog>;
 }
 
-export function GroupForm({ group, state, active, mutate, onClose, onCreated }: {
-  group?: Group; state: State; active: string; mutate: Mutation; onClose: () => void; onCreated: (id: string) => void;
+type CopySelection = { sourceGroupId: string; goalIds: string[] };
+
+export function goalSources(state: State, active: string, target?: Group) {
+  const ownGoals = state.goals.filter((goal) => goal.authorId === active);
+  return state.groups.filter((group) => group.id !== target?.id && group.memberIds.includes(active))
+    .map((group) => ({ group, goals: ownGoals.filter((goal) => goal.groupId === group.id) }))
+    .filter(({ goals }) => goals.length > 0);
+}
+
+function CopyGoalFields({ sources, selection, onChange, visibility }: {
+  sources: ReturnType<typeof goalSources>; selection?: CopySelection; onChange: (next?: CopySelection) => void; visibility: Visibility;
+}) {
+  const source = sources.find(({ group }) => group.id === selection?.sourceGroupId);
+  return <>
+    <label>Copy my goals from<select value={selection?.sourceGroupId ?? ''} onChange={(event) => {
+      const next = sources.find(({ group }) => group.id === event.target.value);
+      onChange(next && { sourceGroupId: next.group.id, goalIds: next.goals.map(({ id }) => id) });
+    }}>
+      <option value="">None</option>
+      {sources.map(({ group, goals }) => <option key={group.id} value={group.id}>{group.name} ({goals.length} {goals.length === 1 ? 'goal' : 'goals'})</option>)}
+    </select></label>
+    {source && selection && <fieldset className="goal-copy-picker">
+      <legend>Goals to copy</legend>
+      <label><input type="checkbox" checked={selection.goalIds.length === source.goals.length} onChange={(event) => {
+        onChange({ ...selection, goalIds: event.target.checked ? source.goals.map(({ id }) => id) : [] });
+      }} /> All goals</label>
+      {source.goals.map((goal) => <label key={goal.id}><input type="checkbox" checked={selection.goalIds.includes(goal.id)} onChange={(event) => {
+        onChange({ ...selection, goalIds: event.target.checked ? [...selection.goalIds, goal.id] : selection.goalIds.filter((id) => id !== goal.id) });
+      }} /> {goal.title} <span className="optional">({goal.year})</span></label>)}
+    </fieldset>}
+    {source?.group.visibility === 'private' && visibility === 'public' && <p className="field-hint">Copied goals and photos will be visible to anyone in the public group.</p>}
+  </>;
+}
+
+export function CopyGoalsDialog({ group, sources, mutate, onCopied, onClose }: {
+  group: Group; sources: ReturnType<typeof goalSources>; mutate: Mutation; onCopied: (state: State) => void; onClose: () => void;
+}) {
+  const [selection, setSelection] = useState<CopySelection>();
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    if (!selection?.goalIds.length || saving) return;
+    setSaving(true);
+    setError('');
+    try {
+      const result = await mutate(`/groups/${group.id}/copy-goals`, 'POST', selection);
+      onCopied(result);
+      onClose();
+    } catch (problem) { setError((problem as Error).message); }
+    finally { setSaving(false); }
+  }
+  return <Dialog title="Copy from group" onClose={() => { if (!saving) onClose(); }}>
+    <form onSubmit={submit}>
+      <CopyGoalFields sources={sources} selection={selection} onChange={setSelection} visibility={group.visibility} />
+      {error && <p role="alert" className="error">{error}</p>}
+      <div className="dialog-actions"><button type="button" className="button outline" disabled={saving} onClick={onClose}>Cancel</button><button className="button primary" disabled={saving || !selection?.goalIds.length}>{saving ? 'Copying…' : 'Copy goals'}</button></div>
+    </form>
+  </Dialog>;
+}
+
+export function GroupForm({ group, state, active, signedIn, mutate, onClose, onCreated }: {
+  group?: Group; state: State; active: string; signedIn: boolean; mutate: Mutation; onClose: () => void; onCreated: (id: string, years: number[]) => void;
 }) {
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
@@ -134,10 +195,12 @@ export function GroupForm({ group, state, active, mutate, onClose, onCreated }: 
   const [visibility, setVisibility] = useState<Visibility>('private');
   const [memberId, setMemberId] = useState('');
   const [photo, setPhoto] = useState<File | null>();
+  const [selection, setSelection] = useState<CopySelection>();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const accountOnly = Boolean(group?.accountOwned);
   const available = state.members.filter((member) => !group?.memberIds.includes(member.id) && (!group?.accountOwned || member.signedInOnly));
+  const sources = !group && signedIn ? goalSources(state, active) : [];
 
   async function submit(e: FormEvent) {
     e.preventDefault();
@@ -146,8 +209,10 @@ export function GroupForm({ group, state, active, mutate, onClose, onCreated }: 
     try {
       if (group) await mutate(`/groups/${group.id}/members`, 'POST', memberId ? { memberId } : { name });
       else {
-        const result = await mutate('/groups', 'POST', { memberId: active, name, description, emoji, visibility, photo: await photoPayload(photo) });
-        onCreated(result.groups[result.groups.length - 1].id);
+        const result = await mutate('/groups', 'POST', { memberId: active, name, description, emoji, visibility, photo: await photoPayload(photo),
+          ...(selection?.goalIds.length ? { copyFromGroupId: selection.sourceGroupId, copyGoalIds: selection.goalIds } : {}) });
+        const { id } = result.groups[result.groups.length - 1];
+        onCreated(id, result.goals.filter((goal) => goal.groupId === id).map(({ year }) => year));
       }
       onClose();
     } catch (err) { setError((err as Error).message); }
@@ -163,7 +228,8 @@ export function GroupForm({ group, state, active, mutate, onClose, onCreated }: 
       {!group && <><fieldset><legend>Group icon</legend><div className="icon-options">{groupIconOptions.map((icon) => <button key={icon} type="button" title={icon} aria-label={`${icon} icon`} aria-pressed={emoji === icon} onClick={() => setEmoji(icon)}><GroupIcon icon={icon} /></button>)}</div></fieldset>
         <label>Description <span className="optional">(optional)</span><textarea id="group-description" name="description" value={description} onChange={(e) => setDescription(e.target.value)} rows={3} maxLength={400} /></label>
         <PhotoField label="Group photo" photo={photo} onChange={setPhoto} />
-        <VisibilityField value={visibility} onChange={setVisibility} /></>}
+        <VisibilityField value={visibility} onChange={setVisibility} />
+        {sources.length > 0 && <CopyGoalFields sources={sources} selection={selection} onChange={setSelection} visibility={visibility} />}</>}
       {error && <p role="alert" className="error">{error}</p>}
       <div className="dialog-actions"><button type="button" className="button outline" onClick={onClose}>Cancel</button><button className="button primary" disabled={saving || (accountOnly && !memberId)}>{saving ? 'Saving…' : group ? 'Add friend' : 'Create group'}</button></div>
     </form>

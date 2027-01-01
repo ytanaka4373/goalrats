@@ -15,7 +15,7 @@ export type Group = { id: string; name: string; emoji: string; color: string; de
 export type Goal = {
   id: string; groupId: string; authorId: string; year: number; title: string; notes: string;
   category: Category; status: Status; reactions: Record<Cheer, number>;
-  yearEndNote?: string; rolloverId?: string; photoUrl?: string; createdAt: string; updatedAt: string;
+  yearEndNote?: string; rolloverId?: string; photoUrl?: string; copyLink?: string; createdAt: string; updatedAt: string;
 };
 export type CheckinComment = { id: string; authorId: string; text: string; createdAt: string };
 export type Checkin = {

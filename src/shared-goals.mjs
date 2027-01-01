@@ -1,6 +1,8 @@
-function key({ authorId, year, title }) {
+export function goalKey({ authorId, year, title }) {
   return JSON.stringify([authorId, year, title.normalize('NFKC').trim().replace(/\s+/gu, ' ').toLowerCase()]);
 }
+
+const key = (goal) => goal.copyLink ? JSON.stringify([goal.authorId, goal.copyLink]) : goalKey(goal);
 
 export function goalClusters(goals) {
   const buckets = new Map();

@@ -6,7 +6,7 @@ import { activeStreak } from './activity-stats.mjs';
 import { AdminMetrics } from './admin';
 import { authRequest, ProfileDialog, SignInDialog, type Auth } from './auth';
 import { Avatar, AvatarStack, Dialog, GoalPhoto, GroupPicture, Reactions, RolloverDialog, StatusSelect, VisibilityBadge } from './components';
-import { GoalForm, GroupForm, ManageGroup } from './forms';
+import { CopyGoalsDialog, goalSources, GoalForm, GroupForm, ManageGroup } from './forms';
 import { categories, completion, hasRolloverCopy, statuses, yearOptions, type Cheer, type Goal, type Group, type Mutation, type State, type Status } from './model';
 import { readView, storeView, viewUrl, yearFor, type GroupTab, type View } from './navigation';
 import { PhotoActor } from './photos';
@@ -26,7 +26,7 @@ async function request(active: string, path: string, method = 'GET', body?: obje
   return result;
 }
 
-type Modal = { kind: 'group' | 'member' | 'manage' | 'pick-group' | 'profile' | 'share' | 'annual' } | { kind: 'add'; groupId?: string } | { kind: 'edit' | 'delete'; goal: Goal } | { kind: 'checkin'; group: Group; goal?: Goal };
+type Modal = { kind: 'group' | 'member' | 'manage' | 'pick-group' | 'profile' | 'share' | 'annual' } | { kind: 'add'; groupId?: string } | { kind: 'edit' | 'delete'; goal: Goal } | { kind: 'checkin'; group: Group; goal?: Goal } | { kind: 'copy'; group: Group };
 const groupTabs = [
   { id: 'goals', label: 'Goals', Icon: NotebookPen },
   { id: 'checkins', label: 'Check-ins', Icon: Activity },
@@ -227,6 +227,7 @@ function App() {
   const myGroups = state.groups.filter((item) => item.memberIds.includes(active) && (!item.accountOwned || Boolean(auth.user)));
   const myGroupsById = new Map(myGroups.map((item) => [item.id, item]));
   const myGoals = state.goals.filter((goal) => goal.authorId === active && myGroupsById.has(goal.groupId));
+  const copySources = group && joined && auth.user ? goalSources(state, active, group) : [];
   const clusters = goalClusters(myGoals);
   const clustersById = new Map(clusters.flatMap((copies) => copies.map((goal) => [goal.id, copies] as const)));
   const copiesOf = (goal: Goal) => clustersById.get(goal.id) ?? [goal];
@@ -342,6 +343,7 @@ function App() {
               {group && joined && tab !== 'checkins' && <button className="button outline" onClick={() => setModal({ kind: 'checkin', group })}><Activity size={17} /> Log Check-in</button>}
               <button className="button outline share-button" onClick={() => setModal({ kind: 'share' })}><Share2 size={16} /> Share Card</button>
               {group && <button className="button outline recap-button" onClick={openAnnualRecap}><Trophy size={16} /> Annual Recap</button>}
+              {group && tab === 'goals' && copySources.length > 0 && <button className="button outline" onClick={() => setModal({ kind: 'copy', group })}>Copy from group</button>}
               {(!group || (joined && tab === 'goals')) && <button className="button primary" onClick={() => setModal({ kind: 'add', groupId: group?.id || visibleGroupFilter })} disabled={!group && !myGroups.length}><Plus size={19} /> Add Goal</button>}
             </div>
           </section>
@@ -407,7 +409,18 @@ function App() {
     {signInOpen && <SignInDialog emailDelivery={auth.emailDelivery} onClose={() => setSignInOpen(false)} onSignIn={switchSession} />}
     {modal?.kind === 'profile' && <ProfileDialog member={current} mutate={mutate} onClose={() => setModal(undefined)} />}
     {(modal?.kind === 'add' || modal?.kind === 'edit') && <GoalForm active={active} enforceAuthor={!auth.previewAllowed} state={state} group={group} defaultGroup={modal.kind === 'add' ? modal.groupId : undefined} year={year || 2026} goal={modal.kind === 'edit' ? modal.goal : undefined} mutate={mutate} onSaved={goalSaved} onClose={() => setModal(undefined)} />}
-    {(modal?.kind === 'group' || modal?.kind === 'member') && <GroupForm state={state} active={active} group={modal.kind === 'member' ? group : undefined} mutate={mutate} onCreated={navigate} onClose={() => setModal(undefined)} />}
+    {(modal?.kind === 'group' || modal?.kind === 'member') && <GroupForm state={state} active={active} signedIn={Boolean(auth.user)} group={modal.kind === 'member' ? group : undefined} mutate={mutate} onCreated={(id, years) => {
+      changeView({ location: id, active: view.active, year: yearFor(id, years), tab: 'goals' });
+      resetFilters();
+      setToast(undefined);
+    }} onClose={() => setModal(undefined)} />}
+    {modal?.kind === 'copy' && <CopyGoalsDialog group={modal.group} sources={copySources} mutate={mutate} onClose={() => setModal(undefined)} onCopied={(result) => {
+      const current = new Set(groupGoals.map(({ id }) => id));
+      const added = result.goals.filter((goal) => goal.groupId === modal.group.id && !current.has(goal.id));
+      if (added.length && !added.some((goal) => goal.year === year)) setYear(Math.min(...added.map((goal) => goal.year)));
+      if (added.length) resetFilters();
+      setToast({ text: added.length ? `${added.length} ${added.length === 1 ? 'goal' : 'goals'} copied.` : 'No new goals to copy.' });
+    }} />}
     {modal?.kind === 'delete' && <Dialog title="Delete this goal?" onClose={() => { setError(''); setModal(undefined); }}>
       <p>“{modal.goal.title}” will be permanently deleted{copiesOf(modal.goal).length > 1 ? ` from ${myGroupsById.get(modal.goal.groupId)?.name} only` : ''}.</p>
       {error && <p role="alert" className="error">{error}</p>}

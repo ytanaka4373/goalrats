@@ -176,6 +176,10 @@ input::placeholder, textarea::placeholder { color: #6f6055; opacity: 1; }
 .dashboard-pill .group-photo, .goal-group-badge .group-photo, .goal-group-picker .group-photo { width: 20px; height: 20px; flex: none; }
 .goal-group-picker label { cursor: pointer; min-height: 36px; }
 .goal-group-picker input[type="checkbox"] { width: auto; margin: 0; accent-color: var(--accent-dark); }
+.goal-copy-picker { max-height: 190px; overflow-y: auto; }
+.goal-copy-picker label { display: flex; align-items: flex-start; gap: 8px; margin: 6px 0; cursor: pointer; }
+.goal-copy-picker input[type="checkbox"] { width: auto; margin: 3px 0 0; accent-color: var(--accent-dark); }
+.goal-copy-picker .optional { margin-left: auto; }
 .icon-options { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 5px; }
 .dialog legend, .manage-members h3 { font-size: 13px; font-weight: 700; color: #4b3a31; }
 .icon-options button { display: grid; place-items: center; width: 42px; min-height: 42px; border-radius: 7px; border: 1px solid var(--line); color: var(--muted); }

@@ -315,6 +315,88 @@ test('Matching goals sync title, category and status without copying group-speci
   assert.equal(find(undone, runners.id).status, 'in_progress');
 });
 
+test('Signed-in members copy their selected or all goals during group creation and into existing groups', async (t) => {
+  const { url } = await setup(t);
+  const send = (path, method = 'GET', body, session) => fetch(url + path, { method,
+    headers: { ...(body ? { 'Content-Type': 'application/json' } : {}), ...(session ? { Cookie: session } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  async function account(name) {
+    const response = await send('/api/auth/email/signup', 'POST', { email: name + '@example.test', password: 'copy-goals-password', name });
+    assert.equal(response.status, 200);
+    const { user } = await response.json();
+    return { session: cookie(response, 'goalrats_session'), id: user.id };
+  }
+  const owner = await account('CopyOwner'), friend = await account('CopyFriend'), outsider = await account('CopyOutsider');
+  const post = (who, path, body) => send('/api' + path, 'POST', body, who.session);
+  const create = async (name, fields = {}) => {
+    const response = await post(owner, '/groups', { name, ...fields });
+    assert.equal(response.status, 200);
+    const state = await response.json();
+    const group = state.groups.at(-1);
+    return { group, goals: state.goals.filter((goal) => goal.groupId === group.id) };
+  };
+  const { group: source } = await create('Source', { visibility: 'public' });
+  assert.equal((await post(friend, `/groups/${source.id}/join`, { memberId: friend.id })).status, 200);
+  const { group: target } = await create('Target');
+  const endpoint = `/groups/${target.id}/copy-goals`;
+  async function add(who, title, fields = {}) {
+    const result = await post(who, '/goals', { groupId: source.id, authorId: who.id, year: 2026, category: 'Fun',
+      titles: [title], ...fields });
+    assert.equal(result.status, 200);
+    return (await result.json()).goals.at(-1);
+  }
+  const first = await add(owner, 'Read a café guide');
+  const duplicate = await add(owner, 'READ   A CAFE\u0301 GUIDE', { photo, notes: 'Private source note' });
+  const nextYear = await add(owner, first.title, { year: 2027 });
+  const foreign = await add(friend, 'Friend goal');
+  const patch = (id, body) => send(`/api/goals/${id}`, 'PATCH', body, owner.session);
+  assert.equal((await patch(duplicate.id, { status: 'achieved' })).status, 200);
+  const selection = { sourceGroupId: source.id, goalIds: [duplicate.id] };
+  assert.equal((await send('/api' + endpoint, 'POST', selection)).status, 401);
+  assert.equal((await post(friend, endpoint, selection)).status, 404);
+  assert.equal((await post(owner, endpoint, { sourceGroupId: target.id })).status, 400);
+  assert.equal((await post(owner, endpoint, { ...selection, goalIds: [duplicate.id, foreign.id] })).status, 400);
+  assert.equal((await post(owner, '/groups', { name: 'Not created', copyFromGroupId: source.id, copyGoalIds: [foreign.id] })).status, 400);
+  const empty = await post(owner, endpoint, { ...selection, goalIds: [] });
+  assert.equal(empty.status, 200);
+  const initial = await empty.json();
+  assert.ok(!initial.groups.some((group) => group.name === 'Not created'));
+  assert.ok(!initial.goals.some((goal) => goal.groupId === target.id));
+  const otherTarget = (await post(outsider, '/groups', { name: 'Outsider group' }));
+  assert.equal(otherTarget.status, 200);
+  const outsiderId = (await otherTarget.json()).groups.at(-1).id;
+  assert.equal((await post(outsider, `/groups/${outsiderId}/copy-goals`, { sourceGroupId: source.id })).status, 403);
+  assert.equal((await send(`/api/groups/${source.id}`, 'PATCH', { name: source.name, visibility: 'private' }, owner.session)).status, 200);
+  assert.equal((await post(outsider, `/groups/${outsiderId}/copy-goals`, { sourceGroupId: source.id })).status, 404);
+
+  const picked = await post(owner, endpoint, selection);
+  assert.equal(picked.status, 200);
+  const [copy] = (await picked.json()).goals.filter((goal) => goal.groupId === target.id);
+  assert.notEqual(copy.id, duplicate.id);
+  assert.deepEqual([copy.title, copy.category, copy.year, copy.status, copy.photoUrl], [duplicate.title, duplicate.category, duplicate.year, 'achieved', duplicate.photoUrl]);
+  assert.deepEqual([copy.notes, copy.reactions], ['', { '🎉': 0, '🔥': 0, '❤️': 0 }]);
+  const repeat = await post(owner, endpoint, { sourceGroupId: source.id });
+  assert.equal(repeat.status, 200);
+  assert.deepEqual((await repeat.json()).goals.filter((goal) => goal.groupId === target.id).map(({ title, year }) => [title, year]), [[copy.title, 2026], [nextYear.title, 2027]]);
+  const all = await create('Copy all on create', { copyFromGroupId: source.id });
+  assert.deepEqual(all.goals.map(({ title, year }) => [title, year]), [[first.title, 2026], [nextYear.title, 2027]]);
+  const changed = await patch(copy.id, { title: 'Share a café guide', category: 'Creative', status: 'in_progress' });
+  assert.equal(changed.status, 200);
+  const updated = (await changed.json()).goals;
+  assert.equal(updated.find((goal) => goal.id === duplicate.id).title, 'Share a café guide');
+  assert.equal(updated.find((goal) => goal.id === duplicate.id).status, 'in_progress');
+  assert.equal(updated.find((goal) => goal.id === duplicate.id).category, 'Creative');
+  assert.equal(updated.find((goal) => goal.id === first.id).title, first.title);
+  assert.equal((await send(copy.photoUrl, 'GET', undefined, outsider.session)).status, 404);
+  assert.equal((await send(`/api/goals/${duplicate.id}`, 'DELETE', undefined, owner.session)).status, 200);
+  const surviving = await send(copy.photoUrl, 'GET', undefined, owner.session);
+  assert.equal(surviving.status, 200);
+  assert.equal(Buffer.from(await surviving.arrayBuffer()).toString('base64'), photo.split(',')[1]);
+  assert.equal((await send(`/api/goals/${copy.id}`, 'DELETE', undefined, owner.session)).status, 200);
+  assert.equal((await send(copy.photoUrl, 'GET', undefined, owner.session)).status, 404);
+});
+
 test('A goal status, memory, reaction, and edit persist; rollover copies once', async (t) => {
   const { call } = await setup(t);
   const [code, result] = await call('/goals/seed-2', 'PATCH', { status: 'rolled_over', yearEndNote: 'Ran ten miles together.' });

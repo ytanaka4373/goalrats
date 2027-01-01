@@ -256,6 +256,28 @@ try {
   await observe(`${card('.goals-section', revisedShared)}?.classList.contains('goal-achieved')`);
   console.log('My Goals: group layout, filter, empty group, multi-group creation, unified badges, synced edit and status; no browser exceptions');
 
+  await click(named('New Group'));
+  await fill('#group-name', 'Copied Goals Crew');
+  const sourcePicker = q('dialog label select:has(option[value=""])');
+  const crewValue = await evaluate(`[...${sourcePicker}.options].find(option => option.textContent.startsWith('Chrome Goal Crew (')).value`);
+  await select(sourcePicker, crewValue);
+  const pickGoal = (title) => `[...document.querySelectorAll('.goal-copy-picker label')].find(label => label.textContent.trim().startsWith(${JSON.stringify(title)}))?.querySelector('input')`;
+  await click(pickGoal(revisedShared));
+  await capture('copy-goals-on-create');
+  await click(named('Create group', 'dialog button'));
+  await observe(named('Copied Goals Crew', 'h1'));
+  await observe(`${card('.goals-section', revised)}?.querySelector('.goal-photo')?.naturalWidth > 0 && !${card('.goals-section', revisedShared)}`);
+  await click(named('Copy from group'));
+  await observe(named('Copy from group', 'dialog h2'));
+  await select(sourcePicker, crewValue);
+  await capture('copy-goals-existing-group');
+  await click(named('Copy goals', 'dialog button'));
+  await observe(`${card('.goals-section', revisedShared)}?.classList.contains('goal-achieved')`);
+  assert.equal(await evaluate("document.querySelectorAll('.goals-section .goal-card').length"), 2);
+  await click(named(group, '.nav-rail button'));
+  await observe(named(group, 'h1'));
+  console.log('Goal import: selected goal and photo on creation, remaining goal into existing group, no duplicates');
+
   await click(named('Start Year-End Walkthrough'));
   await click(named('Begin Walkthrough'));
   await click(named('Exit', '.walkthrough button'));

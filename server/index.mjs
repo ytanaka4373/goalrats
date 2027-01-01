@@ -8,7 +8,7 @@ import { decodePhoto, mountCheckins, mountUploads, photoError, removePhoto, save
 import { initializeAuth, mountAuth } from './auth.mjs';
 import { mountSecurity, publicMode, uploadRequest } from './security.mjs';
 import { goalTitleLength, MAX_GOAL_TITLE_LENGTH } from '../src/goal-title.mjs';
-import { goalCopies } from '../src/shared-goals.mjs';
+import { goalClusters, goalCopies, goalKey } from '../src/shared-goals.mjs';
 import { clientEvents, countEvent, metricsSnapshot, resetFeatureEvents } from './metrics.mjs';
 import { localStorage, postgresStorage } from './storage.mjs';
 import { blobStorage } from './blob-storage.mjs';
@@ -102,6 +102,53 @@ export function createApp(file, storage = localStorage(file ?? localFile())) {
     if (!canView(group, res.locals.actor)) { reject(res, 'Group not found.', 404); return false; }
     if (!canParticipate(group, res.locals.actor)) { reject(res, 'Join this group to make changes.', 403); return false; }
     return true;
+  };
+  const copiedGoals = (state, target, sourceGroupId, goalIds, res) => {
+    const actor = res.locals.accountMember?.id;
+    if (!actor) { reject(res, 'Sign in to copy goals.', 401); return; }
+    if (typeof sourceGroupId !== 'string' || !sourceGroupId || sourceGroupId === target.id ||
+      (goalIds !== undefined && (!Array.isArray(goalIds) || goalIds.some((id) => typeof id !== 'string' || !id)))) {
+      reject(res, 'Choose another group and valid goals.'); return;
+    }
+    const source = groupFor(sourceGroupId);
+    if (!editGroup(source, res)) return;
+    const mine = state.goals.filter((goal) => goal.authorId === actor);
+    const sourceGoals = mine.filter((goal) => goal.groupId === source.id);
+    const requested = goalIds && new Set(goalIds);
+    const selected = requested ? sourceGoals.filter((goal) => requested.has(goal.id)) : sourceGoals;
+    if (requested && selected.length !== requested.size) {
+      reject(res, 'Choose only your own goals from that group.'); return;
+    }
+    if (!selected.length) return state.goals;
+    const existing = new Set(mine.filter((goal) => goal.groupId === target.id).map(goalKey));
+    const first = new Map();
+    const clusters = new Map();
+    const eligibleGroups = new Set(state.groups.filter((group) => canParticipate(group, actor)).map(({ id }) => id));
+    for (const cluster of goalClusters(mine.filter((goal) => eligibleGroups.has(goal.groupId)))) {
+      for (const goal of cluster) {
+        clusters.set(goal.id, cluster);
+        const key = goalKey(goal);
+        if (!goal.copyLink && !first.has(key)) first.set(key, cluster);
+      }
+    }
+    const links = new Map();
+    const added = [];
+    const now = clock();
+    for (const original of selected) {
+      const { title, category, year, status, photoUrl } = original;
+      const key = goalKey(original);
+      if (existing.has(key)) continue;
+      existing.add(key);
+      const cluster = clusters.get(original.id);
+      const copyLink = original.copyLink ?? (cluster !== first.get(key) ? randomUUID() : undefined);
+      if (copyLink && !original.copyLink) for (const goal of cluster) links.set(goal.id, copyLink);
+      added.push({
+        id: randomUUID(), groupId: target.id, authorId: actor, title, category, year, status,
+        notes: '', reactions: emptyReactions(), createdAt: now, updatedAt: now,
+        ...(photoUrl ? { photoUrl } : {}), ...(copyLink ? { copyLink } : {}),
+      });
+    }
+    return added.length ? [...state.goals.map((goal) => links.has(goal.id) ? { ...goal, copyLink: links.get(goal.id) } : goal), ...added] : state.goals;
   };
   const editGoal = (id, res) => {
     const goal = getState().goals.find((item) => item.id === id);
@@ -205,7 +252,7 @@ export function createApp(file, storage = localStorage(file ?? localFile())) {
 
   app.post('/api/groups', (req, res) => {
     const state = getState();
-    const { name, description, emoji, visibility = 'private', memberId = res.locals.actor, photo } = req.body ?? {};
+    const { name, description, emoji, visibility = 'private', memberId = res.locals.actor, photo, copyFromGroupId, copyGoalIds } = req.body ?? {};
     if (!state.members.some((member) => member.id === memberId)) return reject(res, 'Choose an existing member.');
     if ((res.locals.accountMember || req.get('X-Wishbook-Member') || state.members.some((member) => member.id === memberId && member.account)) && memberId !== res.locals.actor) return reject(res, 'Use your active member.', 403);
     res.locals.actor = memberId;
@@ -219,7 +266,21 @@ export function createApp(file, storage = localStorage(file ?? localFile())) {
       color: colors[state.groups.length % colors.length], memberIds: [memberId], visibility, createdAt: clock(),
       ...(res.locals.accountMember ? { accountOwned: true } : {}),
     };
-    persistPhoto(image, (imageUrl) => commit({ ...state, groups: [...state.groups, imageUrl ? { ...group, imageUrl } : group] }, res, imageUrl && 'groupPhotoUploads'));
+    const goals = copyFromGroupId !== undefined || copyGoalIds !== undefined ? copiedGoals(state, group, copyFromGroupId, copyGoalIds, res) : state.goals;
+    if (!goals) return;
+    persistPhoto(image, (imageUrl) => commit({ ...state, goals, groups: [...state.groups, imageUrl ? { ...group, imageUrl } : group] }, res, imageUrl && 'groupPhotoUploads'));
+  });
+
+  app.post('/api/groups/:groupId/copy-goals', (req, res) => {
+    if (!res.locals.accountMember) return reject(res, 'Sign in to copy goals.', 401);
+    const target = groupFor(req.params.groupId);
+    if (!editGroup(target, res)) return;
+    const { sourceGroupId, goalIds } = req.body ?? {};
+    const state = getState();
+    const goals = copiedGoals(state, target, sourceGroupId, goalIds, res);
+    if (!goals) return;
+    if (goals === state.goals) return res.json(viewState(state, res.locals.actor));
+    commit({ ...state, goals }, res);
   });
 
   app.patch('/api/groups/:id', (req, res) => {
